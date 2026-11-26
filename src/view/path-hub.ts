@@ -898,7 +898,8 @@ export function mountPathHub(
     // single empty state (the path pane's) instead of two identical messages.
     overviewContainer.hidden = summaries.length <= 1;
     overview.render(summaries, selectedPathId);
-    managePathButton.update({ disabled: path === null, hidden: summaries.length !== 1 });
+    managePathButton.update({ disabled: path === null });
+    managePathHost.style.display = summaries.length === 1 ? "" : "none";
     renderPathView();
     renderInspector();
   }
@@ -979,10 +980,13 @@ export function mountPathHub(
     const token = ++loadToken;
     // A top-bar navigation may have arrived before this mount finished loading.
     const target = consumePathHubTarget();
+    const architectDraft = target?.architectDraft;
     if (target) {
       beginInteraction();
-      selectedPathId = target.pathId;
-      selectedNodeId = target.nodeId;
+      if (target.pathId) {
+        selectedPathId = target.pathId;
+        selectedNodeId = target.nodeId;
+      }
     }
     try {
       const listed = await ctx.call<PathsListResult>("paths.list");
@@ -1051,6 +1055,11 @@ export function mountPathHub(
       if (restorationPending && live(token)) {
         restorationPending = false;
         syncRestoreState();
+      }
+
+      if (architectDraft !== undefined) {
+        architectOpen = pane.startNew(architectDraft) || architectOpen;
+        renderHeader();
       }
 
       // Cold-start fallback only: no prior mount state exists, so rediscover a
@@ -1442,13 +1451,13 @@ export function mountPathHub(
   );
   handles.push(workspaceButton);
 
+  managePathHost.style.display = "none";
   const managePathButton = ctx.ui.mountButton(
     managePathHost,
     {
       label: "Manage path",
       variant: "outline",
       size: "sm",
-      hidden: true,
       onClick: () => {
         if (signal.aborted || disposed || !selectedPathId) return;
         overview.editPath(selectedPathId);
@@ -1561,10 +1570,16 @@ export function mountPathHub(
     nodeDeselected = false;
     workspaceWindowOpen = false;
     inspectorTab = "details";
-    if (path?.id === target.pathId) {
+    if (path?.id === target.pathId && target.architectDraft === undefined) {
       selectedPathId = target.pathId;
       selectedNodeId = target.nodeId;
       renderAll();
+      return;
+    }
+    if (target.architectDraft !== undefined) {
+      architectOpen = true;
+      pane.startNew(target.architectDraft);
+      renderHeader();
       return;
     }
     selectedPathId = target.pathId;

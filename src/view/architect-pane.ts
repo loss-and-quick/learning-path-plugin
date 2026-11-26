@@ -30,7 +30,7 @@ import { buildNodePicker, DOCUMENT_LINK_REL, UPLOAD_ACCEPT_TYPES } from "./works
 export interface ArchitectPane {
   readonly element: HTMLElement;
   /** Open a fresh draft so the learner can choose a model before the first send. */
-  startNew(): boolean;
+  startNew(initialDraft?: string): boolean;
   /** Load one conversation snapshot; null when the read failed or the pane
    * went away first, so callers can react to the loaded status. */
   load(conversationId: string): Promise<PluginAgentSnapshot | null>;
@@ -565,17 +565,19 @@ export function createArchitectPane(
     updateComposer();
   }
 
-  function startNew(): boolean {
+  function startNew(initialDraft?: string): boolean {
     if (signal.aborted || disposed) return false;
     if (busy()) {
-      error = "Stop the current Architect run before starting a new path.";
+      error = initialDraft === undefined
+        ? "Stop the current Architect run before starting a new path."
+        : "The Architect is busy. Stop it or wait, then reopen the Teaching-chat review to start the new draft.";
       renderStatus();
       return false;
     }
     // Do not allocate a conversation until the learner has chosen the model.
     newDraft = true;
+    draft = initialDraft ?? "";
     if (conversation) {
-      draft = "";
       model = undefined;
       thinking = undefined;
     }

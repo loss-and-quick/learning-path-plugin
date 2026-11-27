@@ -975,18 +975,23 @@ export function mountPathHub(
     }
   }
 
+  function openChatDraft(draft: string): void {
+    architectOpen = true;
+    pane.startNew(draft);
+    renderHeader();
+  }
+
   async function refreshAll(): Promise<void> {
     if (disposed || signal.aborted) return;
     const token = ++loadToken;
     // A top-bar navigation may have arrived before this mount finished loading.
     const target = consumePathHubTarget();
-    const architectDraft = target?.architectDraft;
-    if (target) {
-      beginInteraction();
-      if (target.pathId) {
-        selectedPathId = target.pathId;
-        selectedNodeId = target.nodeId;
-      }
+    const architectDraft = target?.kind === "chat-draft" ? target.draft : undefined;
+    if (target) beginInteraction();
+    if (target?.kind === "node") {
+      nodeDeselected = false;
+      selectedPathId = target.pathId;
+      selectedNodeId = target.nodeId;
     }
     try {
       const listed = await ctx.call<PathsListResult>("paths.list");
@@ -1567,19 +1572,17 @@ export function mountPathHub(
   const offNavigation = subscribePathHubTarget((target) => {
     if (signal.aborted || disposed) return;
     consumePathHubTarget();
+    if (target.kind === "chat-draft") {
+      openChatDraft(target.draft);
+      return;
+    }
     nodeDeselected = false;
     workspaceWindowOpen = false;
     inspectorTab = "details";
-    if (path?.id === target.pathId && target.architectDraft === undefined) {
+    if (path?.id === target.pathId) {
       selectedPathId = target.pathId;
       selectedNodeId = target.nodeId;
       renderAll();
-      return;
-    }
-    if (target.architectDraft !== undefined) {
-      architectOpen = true;
-      pane.startNew(target.architectDraft);
-      renderHeader();
       return;
     }
     selectedPathId = target.pathId;

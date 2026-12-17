@@ -102,7 +102,50 @@ function sourceSummary(source: UploadedSourceReference): Record<string, unknown>
   };
 }
 
-/** `list_uploaded_sources`: metadata only, so the conversation stays bounded. */
+/** Sources scoped to one Architect conversation: explicit conversation
+ * attachments plus (for backwards compatibility when refining paths created
+ * before conversation-scoped uploads) uploaded sources in the spine of any
+ * path produced by this conversation. */
+export function conversationScopedSources(
+  store: LearningPathStore,
+  chatId: string | null,
+): UploadedSourceReference[] {
+  if (!chatId) return [];
+  const byId = new Map(store.sources().map((source) => [source.sourceId, source] as const));
+  const result: UploadedSourceReference[] = [];
+  const seen = new Set<string>();
+  const add = (sourceId: string): void => {
+    if (seen.has(sourceId)) return;
+    const found = byId.get(sourceId);
+    if (!found) return;
+    seen.add(sourceId);
+    result.push(found);
+  };
+  for (const source of store.conversationSources(chatId)) add(source.sourceId);
+  for (const path of store.paths()) {
+    if (path.architectChatId !== chatId) continue;
+    for (const source of uploadedSources(path)) add(source.sourceId);
+  }
+  return result;
+}
+
+/** Source ids readable by one Architect conversation: its attached/spine
+ * sources plus node-linked workspace source items on paths it owns. */
+function readableSourceIdsForChat(store: LearningPathStore, chatId: string | null): Set<string> {
+  const allowed = new Set(conversationScopedSources(store, chatId).map((source) => source.sourceId));
+  if (!chatId) return allowed;
+  for (const path of store.paths()) {
+    if (path.architectChatId !== chatId) continue;
+    for (const item of store.workspace(path.id)?.items ?? []) {
+      if (item.kind === "source" && item.sourceId && item.links.some((link) => link.to !== "space")) {
+        allowed.add(item.sourceId);
+      }
+    }
+  }
+  return allowed;
+}
+
+/** `list_uploaded_sources`: metadata only, scoped to the active conversation. */
 function listUploadedSourcesTool(
   ctx: PluginBackendContext,
   options: ArchitectAgentOptions,
@@ -110,13 +153,14 @@ function listUploadedSourcesTool(
   return {
     name: "list_uploaded_sources",
     description:
-      "List the learner's uploaded sources (Markdown converted from their PDFs or UTF-8 files). " +
-      "Returns sourceId, name, byteSize and uploadedAt for each; use read_uploaded_source_chunk " +
-      "to read the text. An empty list means the learner has not uploaded a corpus yet.",
+      "List the uploaded sources attached to this Architect conversation (Markdown converted from " +
+      "the learner's PDFs or UTF-8 files). Returns sourceId, name, byteSize and uploadedAt for each; " +
+      "use read_uploaded_source_chunk to read the text. An empty list means no uploaded sources are " +
+      "attached to this path conversation.",
     parameters: objectSchema({}),
     execute: async (_toolCallId, _params, signal) => {
       assertLive(ctx, signal);
-      const sources = options.store.sources();
+      const sources = conversationScopedSources(options.store, options.activeChatId());
       return textResult(
         { sources: sources.map(sourceSummary) },
         JSON.stringify({ sources: sources.map(sourceSummary) }),
@@ -133,12 +177,13 @@ function readUploadedSourceChunkTool(
   return {
     name: "read_uploaded_source_chunk",
     description:
-      "Read one bounded chunk of an uploaded source by sourceId. Offsets count UTF-16 characters. " +
+      "Read one bounded chunk of an uploaded source attached to this conversation (or filed in " +
+      "its path workspace) by sourceId. Offsets count UTF-16 characters. " +
       `Returns text, chunkStart, chunkEnd, totalCharacters and nextOffset (null at the end); ` +
       `pass nextOffset as offset to continue. At most ${MAX_SOURCE_CHUNK_CHARS} characters per call.`,
     parameters: objectSchema(
       {
-        sourceId: { type: "string", description: "The sourceId from list_uploaded_sources." },
+        sourceId: { type: "string", description: "The sourceId from list_uploaded_sources or get_learning_path." },
         offset: {
           type: "integer",
           minimum: 0,
@@ -166,10 +211,12 @@ function readUploadedSourceChunkTool(
         if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > MAX_SOURCE_CHUNK_CHARS) {
           throw new Error(`limit must be an integer between 1 and ${MAX_SOURCE_CHUNK_CHARS}.`);
         }
+        const chatId = options.activeChatId();
         const markdown = options.store.readSource(params.sourceId);
-        if (markdown === null) {
-          const known = options.store
-            .sources()
+        const normalizedId = params.sourceId.toLowerCase();
+        const allowed = readableSourceIdsForChat(options.store, chatId);
+        if (markdown === null || !allowed.has(normalizedId)) {
+          const known = conversationScopedSources(options.store, chatId)
             .map((source) => `${source.sourceId} (${source.name})`)
             .join(", ");
           throw new Error(
@@ -179,10 +226,10 @@ function readUploadedSourceChunkTool(
         const start = Math.min(offset as number, markdown.length);
         const end = Math.min(start + (limit as number), markdown.length);
         const name =
-          options.store.sources().find((source) => source.sourceId === params.sourceId)?.name ??
-          `${params.sourceId}.md`;
+          options.store.sources().find((source) => source.sourceId === normalizedId)?.name ??
+          `${normalizedId}.md`;
         const result = {
-          sourceId: params.sourceId,
+          sourceId: normalizedId,
           name,
           chunkStart: start,
           chunkEnd: end,

@@ -45,10 +45,14 @@ async function createConversation(h: TestHost): Promise<string> {
   return result.conversation.id;
 }
 
-async function saveSource(h: TestHost, name: string, markdown: string) {
-  return h.call<{ reference: { sourceId: string; name: string; sha256?: string }; deduplicated: boolean }>(
+async function saveSource(h: TestHost, name: string, markdown: string, conversationId?: string) {
+  return h.call<{
+    reference: { sourceId: string; name: string; sha256?: string };
+    deduplicated: boolean;
+    conversationSources?: { sourceId: string; name: string }[];
+  }>(
     "sources.save",
-    { name, markdown },
+    { name, markdown, ...(conversationId === undefined ? {} : { conversationId }) },
   );
 }
 
@@ -140,9 +144,9 @@ test("saving converted sources is bounded, hash-deduplicated and announced", asy
 
 test("read_uploaded_source_chunk streams bounded windows and never the whole book", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  const chatId = await createConversation(h);
   const markdown = Array.from({ length: 3000 }, (_, index) => `line ${index}`).join("\n");
-  const saved = await saveSource(h, "long-book.md", markdown);
+  const saved = await saveSource(h, "long-book.md", markdown, chatId);
 
   const listed = await h.runTool<ToolResult>("list_uploaded_sources", {});
   assert.equal(listed.isError, undefined);
@@ -200,6 +204,122 @@ test("read_uploaded_source_chunk streams bounded windows and never the whole boo
   });
   assert.equal(tooLarge.isError, true);
   assert.match(tooLarge.details.error, /limit must be an integer/);
+});
+
+test("uploaded sources are scoped to their Architect draft/conversation and never leak across paths", async (t) => {
+  const h = host(t);
+
+  // Conversation A uploads a source directly into an active conversation.
+  const chatA = await createConversation(h);
+  const neuro = await saveSource(h, "psychopharmacology-toc.md", "# Psychopharmacology\n\nChapter 1", chatA);
+  assert.deepEqual(
+    neuro.conversationSources?.map((source) => source.sourceId),
+    [neuro.reference.sourceId],
+  );
+  const listedA = await h.runTool<ToolResult>("list_uploaded_sources", {});
+  assert.deepEqual(
+    (listedA.details.sources as { sourceId: string }[]).map((source) => source.sourceId),
+    [neuro.reference.sourceId],
+  );
+
+  // Starting a fresh conversation B without attaching anything sees zero sources
+  // and cannot read or discover Conversation A's uploads.
+  const chatB = await createConversation(h);
+  const listedB = await h.runTool<ToolResult>("list_uploaded_sources", {});
+  assert.deepEqual(listedB.details.sources, []);
+  const crossRead = await h.runTool<ToolResult>("read_uploaded_source_chunk", {
+    sourceId: neuro.reference.sourceId,
+  });
+  assert.equal(crossRead.isError, true);
+  assert.match(crossRead.details.error, /Known sources: none/);
+  assert.doesNotMatch(crossRead.details.error, /psychopharmacology/);
+
+  // Uploading before conversation creation (draft flow) and passing sourceIds to
+  // architect.create attaches only the draft's own files to Conversation C.
+  const algebra = await saveSource(h, "algebra-syllabus.md", "# College Algebra\n\nModule 1");
+  const createdC = await h.call<{
+    conversation: { id: string };
+    sources: { sourceId: string; name: string }[];
+  }>("architect.create", { sourceIds: [algebra.reference.sourceId] });
+  const chatC = createdC.conversation.id;
+  assert.deepEqual(createdC.sources.map((source) => source.sourceId), [algebra.reference.sourceId]);
+
+  const listedC = await h.runTool<ToolResult>("list_uploaded_sources", {});
+  assert.deepEqual(
+    (listedC.details.sources as { sourceId: string }[]).map((source) => source.sourceId),
+    [algebra.reference.sourceId],
+  );
+  const readC = await h.runTool<ToolResult>("read_uploaded_source_chunk", {
+    sourceId: algebra.reference.sourceId,
+  });
+  assert.equal(readC.isError, undefined);
+  assert.match(readC.details.text, /College Algebra/);
+
+  // Re-uploading the same content into Conversation C deduplicates storage and
+  // attaches it to C; detaching removes it from C without affecting A.
+  const reuploaded = await saveSource(h, "copy-of-neuro.md", "# Psychopharmacology\n\nChapter 1", chatC);
+  assert.equal(reuploaded.deduplicated, true);
+  assert.equal(reuploaded.reference.sourceId, neuro.reference.sourceId);
+  assert.deepEqual(
+    (await h.call<{ sources: { sourceId: string }[] }>("architect.get", { id: chatC })).sources.map(
+      (source) => source.sourceId,
+    ),
+    [algebra.reference.sourceId, neuro.reference.sourceId],
+  );
+
+  const detached = await h.call<{ sources: { sourceId: string }[] }>("architect.detachSource", {
+    id: chatC,
+    sourceId: neuro.reference.sourceId,
+  });
+  assert.deepEqual(detached.sources.map((source) => source.sourceId), [algebra.reference.sourceId]);
+  assert.deepEqual(
+    (await h.call<{ sources: { sourceId: string }[] }>("sources.list", { conversationId: chatA })).sources.map(
+      (source) => source.sourceId,
+    ),
+    [neuro.reference.sourceId],
+  );
+  assert.deepEqual(
+    (await h.call<{ sources: { sourceId: string }[] }>("sources.list", { conversationId: chatB })).sources,
+    [],
+  );
+
+  // Backwards compatibility: a legacy path whose conversation has no explicit
+  // conversationSources entry still exposes its spine sources when refining.
+  const chatLegacy = await createConversation(h);
+  const legacySource = await saveSource(h, "legacy-book.md", "# Legacy Book");
+  const legacySaved = await h.runTool<ToolResult>("save_learning_path", {
+    ...rawPath(),
+    id: "path-legacy-uploaded",
+    sourceSpine: { mode: "uploaded", sources: [legacySource.reference] },
+  });
+  assert.equal(legacySaved.isError, undefined);
+  const legacyListed = await h.runTool<ToolResult>("list_uploaded_sources", {});
+  assert.deepEqual(
+    (legacyListed.details.sources as { sourceId: string }[]).map((source) => source.sourceId),
+    [legacySource.reference.sourceId],
+  );
+  assert.deepEqual(
+    (await h.call<{ sources: { sourceId: string }[] }>("architect.get", { id: chatLegacy })).sources.map(
+      (source) => source.sourceId,
+    ),
+    [legacySource.reference.sourceId],
+  );
+
+  // Invalid or unknown sourceIds are refused before creating a conversation.
+  const beforeCount = (await h.call<{ conversations: unknown[] }>("architect.list")).conversations.length;
+  await assert.rejects(
+    h.call("architect.create", { sourceIds: ["0f8fad5b-d9cb-469f-a165-70867728950e"] }),
+    /Unknown uploaded source/,
+  );
+  await assert.rejects(
+    h.call("architect.create", { sourceIds: ["../outside"] }),
+    /Invalid source ID/,
+  );
+  assert.equal(
+    (await h.call<{ conversations: unknown[] }>("architect.list")).conversations.length,
+    beforeCount,
+    "failed validation must not allocate an orphan conversation",
+  );
 });
 
 test("save_learning_path validates, links the conversation and preserves identity on update", async (t) => {

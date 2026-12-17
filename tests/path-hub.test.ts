@@ -619,6 +619,102 @@ test("document upload surfaces conversion errors without saving and saves on suc
     assert.match(status().textContent ?? "", /Added book\.md/);
     assert.match(status().textContent ?? "", /Page 2 was image-only/);
     assert.equal(fixture.calls.filter((call) => call.name === "sources.save").length, 1);
+    const chips = [...fixture.root.querySelectorAll<HTMLElement>(".lp-source-chip-name")].map(
+      (node) => node.textContent,
+    );
+    assert.deepEqual(chips, ["book.md"]);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("uploads are scoped to the current draft/conversation and cleared when starting a new path", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    conversations: [snapshot("chat-architect", { messages: [assistant("Existing path.")] })],
+  });
+  try {
+    await mounted(fixture);
+    const input = fixture.root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const upload = async (name: string, markdown: string) => {
+      const file = new File([markdown], name, { type: "text/markdown" });
+      fixture.toMarkdown = async () => ({ name, markdown, notices: [] });
+      Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
+      fire(input, "change");
+      await fixture.flush();
+    };
+    const chipNames = () =>
+      [...fixture.root.querySelectorAll<HTMLElement>(".lp-source-chip-name")].map(
+        (node) => node.textContent,
+      );
+
+    // Uploading into an existing conversation attaches directly via conversationId.
+    await upload("existing-notes.md", "# Existing notes");
+    const existingSave = fixture.calls.filter((call) => call.name === "sources.save").at(-1);
+    assert.equal((existingSave?.input as { conversationId?: string }).conversationId, "chat-architect");
+    assert.deepEqual(chipNames(), ["existing-notes.md"]);
+
+    // Clicking remove detaches from the existing conversation.
+    const detachBtn = fixture.root.querySelector<HTMLButtonElement>(".lp-source-chip-remove")!;
+    fire(detachBtn, "click");
+    await fixture.flush();
+    const detachCall = fixture.calls.find((call) => call.name === "architect.detachSource");
+    assert.deepEqual(detachCall?.input, { id: "chat-architect", sourceId: "source-1" });
+    assert.deepEqual(chipNames(), []);
+
+    // Upload again to existing conversation, then switch to Create a Path:
+    // the fresh draft starts with no chips and no stale upload status.
+    await upload("stay-with-old.md", "# Old path only");
+    assert.deepEqual(chipNames(), ["stay-with-old.md"]);
+
+    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await fixture.flush();
+    assert.deepEqual(chipNames(), [], "starting a new path clears prior conversation attachments");
+    assert.equal(fixture.root.querySelector<HTMLElement>(".lp-upload-status")!.textContent, "");
+
+    // Upload two files into the fresh draft, remove one before sending, and
+    // verify architect.create receives only the remaining draft sourceId.
+    await upload("discard-me.md", "# Discard");
+    await upload("new-syllabus.md", "# Algebra syllabus");
+    const draftSave = fixture.calls.filter((call) => call.name === "sources.save").at(-1);
+    assert.equal((draftSave?.input as { conversationId?: string }).conversationId, undefined);
+    assert.deepEqual(chipNames(), ["discard-me.md", "new-syllabus.md"]);
+
+    const firstRemove = fixture.root.querySelector<HTMLButtonElement>(".lp-source-chip-remove")!;
+    fire(firstRemove, "click");
+    await fixture.flush();
+    assert.deepEqual(chipNames(), ["new-syllabus.md"]);
+
+    const composer = fixture.find("mountStandardComposer");
+    await composer.props.composer.onChange("Build a path from my syllabus");
+    await composer.props.composer.onSend();
+    await fixture.flush();
+
+    const created = fixture.calls.filter((call) => call.name === "architect.create").at(-1);
+    assert.deepEqual((created?.input as { sourceIds?: string[] }).sourceIds, ["source-4"]);
+    assert.deepEqual(chipNames(), ["new-syllabus.md"]);
+
+    // Stopping and starting another fresh draft sends no sourceIds at all.
+    await composer.props.composer.onStop();
+    await fixture.flush();
+    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await fixture.flush();
+    assert.deepEqual(chipNames(), []);
+
+    await composer.props.composer.onChange("Teach me Satisfactory");
+    await composer.props.composer.onSend();
+    await fixture.flush();
+    const secondCreated = fixture.calls.filter((call) => call.name === "architect.create").at(-1);
+    assert.equal((secondCreated?.input as { sourceIds?: string[] }).sourceIds, undefined);
+
+    // Reopening the original path's conversation restores only its own source chip.
+    await composer.props.composer.onStop();
+    await fixture.flush();
+    const refine = liveButtons(fixture).find((button) => button.props.label.startsWith("Refine Path"))!;
+    await refine.props.onClick();
+    await fixture.flush();
+    assert.deepEqual(chipNames(), ["stay-with-old.md"]);
   } finally {
     fixture.restore();
   }

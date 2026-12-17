@@ -135,6 +135,9 @@ interface SourceIndexFile {
   readonly schemaVersion: number;
   readonly revision: number;
   readonly sources: readonly UploadedSourceReference[];
+  /** Per-Architect-conversation attached source ids, scoping uploads to the
+   * conversation they belong to. Omitted when empty. */
+  readonly conversationSources?: Readonly<Record<string, readonly string[]>>;
 }
 
 interface ArchitectFile {
@@ -315,10 +318,70 @@ function loadArchitectFile(filename: string): { model: ArchitectModelConfig | nu
   }
 }
 
-function loadSourceIndex(directory: string): { sources: UploadedSourceReference[]; revision: number } {
+function assertConversationId(value: unknown): string {
+  if (typeof value !== "string" || value.trim().length === 0 || value !== value.trim() || value.length > 128) {
+    throw new StoreError("io", "Invalid conversation ID: expected a non-blank string of at most 128 characters.");
+  }
+  return value;
+}
+
+function parseConversationSources(
+  raw: unknown,
+  filename: string,
+): Record<string, string[]> {
+  if (raw === undefined) return {};
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new StoreError(
+      "corrupt",
+      `Learning Path data at ${filename} is corrupt: conversationSources must be an object. No data was changed.`,
+    );
+  }
+  const result: Record<string, string[]> = {};
+  for (const [conversationId, entries] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      conversationId.trim().length === 0 ||
+      conversationId !== conversationId.trim() ||
+      conversationId.length > 128
+    ) {
+      throw new StoreError(
+        "corrupt",
+        `Learning Path data at ${filename} is corrupt: invalid conversation id in conversationSources. No data was changed.`,
+      );
+    }
+    if (!Array.isArray(entries)) {
+      throw new StoreError(
+        "corrupt",
+        `Learning Path data at ${filename} is corrupt: conversationSources[${JSON.stringify(conversationId)}] must be an array. No data was changed.`,
+      );
+    }
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (!isSourceId(entry)) {
+        throw new StoreError(
+          "corrupt",
+          `Learning Path data at ${filename} is corrupt: invalid source id in conversationSources[${JSON.stringify(conversationId)}]. No data was changed.`,
+        );
+      }
+      const normalized = entry.toLowerCase();
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        deduped.push(normalized);
+      }
+    }
+    if (deduped.length > 0) result[conversationId] = deduped;
+  }
+  return result;
+}
+
+function loadSourceIndex(directory: string): {
+  sources: UploadedSourceReference[];
+  conversationSources: Record<string, string[]>;
+  revision: number;
+} {
   const filename = path.join(directory, SOURCE_INDEX_FILE);
   const raw = readJsonFile(filename);
-  if (raw === undefined) return { sources: [], revision: 0 };
+  if (raw === undefined) return { sources: [], conversationSources: {}, revision: 0 };
   const record = asRecord(raw, filename);
   readSchemaVersion(record, filename);
   const revision = readRevision(record, filename);
@@ -344,7 +407,8 @@ function loadSourceIndex(directory: string): { sources: UploadedSourceReference[
     seen.add(parsed.sourceId);
     return parsed;
   });
-  return { sources, revision };
+  const conversationSources = parseConversationSources(record.conversationSources, filename);
+  return { sources, conversationSources, revision };
 }
 
 /** Resolve one path's workspace directory strictly inside `workspacesDirectory`,
@@ -469,6 +533,12 @@ export interface LearningPathStore {
   saveArchitectModel(value: unknown): ArchitectModelConfig;
   /** Stored uploads with metadata; unindexed `.md` files are listed too. */
   sources(): readonly UploadedSourceReference[];
+  /** Live uploaded sources explicitly attached to one Architect conversation. */
+  conversationSources(conversationId: string): readonly UploadedSourceReference[];
+  /** Attach existing uploaded source ids to an Architect conversation. */
+  attachConversationSources(conversationId: string, sourceIds: readonly string[]): readonly UploadedSourceReference[];
+  /** Detach one uploaded source id from an Architect conversation (keeps the file). */
+  detachConversationSource(conversationId: string, sourceId: string): readonly UploadedSourceReference[];
   /** Store converted Markdown, deduplicating identical content by SHA-256 + size. */
   saveSource(value: unknown): SavedSource;
   writeSource(sourceId: string, markdown: string): void;
@@ -640,17 +710,37 @@ export function openLearningPathStore(dataDirectory: string): LearningPathStore 
     return Boolean(fileStat?.isFile() && !fileStat.isSymbolicLink());
   };
 
-  const writeSourceIndex = (sources: UploadedSourceReference[]): void => {
+  const writeSourceIndex = (
+    sources: UploadedSourceReference[],
+    conversationSources: Record<string, string[]> = sourceState.conversationSources,
+  ): void => {
     fs.mkdirSync(sourcesDirectory, { recursive: true, mode: 0o700 });
-    atomicWrite(
-      path.join(sourcesDirectory, SOURCE_INDEX_FILE),
-      serialize({
-        schemaVersion: STORE_SCHEMA_VERSION,
-        revision: sourceState.revision + 1,
-        sources,
-      } satisfies SourceIndexFile),
-    );
-    sourceState = { sources, revision: sourceState.revision + 1 };
+    const cleaned: Record<string, string[]> = {};
+    for (const [conversationId, ids] of Object.entries(conversationSources)) {
+      if (ids.length > 0) cleaned[conversationId] = [...ids];
+    }
+    const payload: SourceIndexFile = {
+      schemaVersion: STORE_SCHEMA_VERSION,
+      revision: sourceState.revision + 1,
+      sources,
+      ...(Object.keys(cleaned).length === 0 ? {} : { conversationSources: cleaned }),
+    };
+    atomicWrite(path.join(sourcesDirectory, SOURCE_INDEX_FILE), serialize(payload));
+    sourceState = {
+      sources,
+      conversationSources: cleaned,
+      revision: sourceState.revision + 1,
+    };
+  };
+
+  const liveConversationSources = (conversationId: string): UploadedSourceReference[] => {
+    const id = assertConversationId(conversationId);
+    const attached = sourceState.conversationSources[id] ?? [];
+    if (attached.length === 0) return [];
+    const byId = new Map(listSources().map((source) => [source.sourceId, source] as const));
+    return attached
+      .map((sourceId) => byId.get(sourceId))
+      .filter((source): source is UploadedSourceReference => source !== undefined);
   };
 
   /** Indexed uploads that still have their file, plus Markdown written directly. */
@@ -1086,6 +1176,48 @@ export function openLearningPathStore(dataDirectory: string): LearningPathStore 
 
     sources: () => listSources(),
 
+    conversationSources: (conversationId) => liveConversationSources(conversationId),
+
+    attachConversationSources(conversationId, sourceIds) {
+      const chatId = assertConversationId(conversationId);
+      const known = new Set(listSources().map((source) => source.sourceId));
+      const existing = sourceState.conversationSources[chatId] ?? [];
+      const next = [...existing];
+      const seen = new Set(existing);
+      let changed = false;
+      for (const rawId of sourceIds) {
+        const sourceId = assertSourceId(rawId);
+        if (!known.has(sourceId)) {
+          throw new StoreError("io", `Unknown uploaded source: ${sourceId}.`);
+        }
+        if (!seen.has(sourceId)) {
+          seen.add(sourceId);
+          next.push(sourceId);
+          changed = true;
+        }
+      }
+      if (changed) {
+        const live = sourceState.sources.filter((source) => isStoredSource(source.sourceId));
+        writeSourceIndex(live, { ...sourceState.conversationSources, [chatId]: next });
+      }
+      return liveConversationSources(chatId);
+    },
+
+    detachConversationSource(conversationId, sourceId) {
+      const chatId = assertConversationId(conversationId);
+      const id = assertSourceId(sourceId);
+      const existing = sourceState.conversationSources[chatId] ?? [];
+      const remaining = existing.filter((candidate) => candidate !== id);
+      if (remaining.length !== existing.length) {
+        const nextMap = { ...sourceState.conversationSources };
+        if (remaining.length === 0) delete nextMap[chatId];
+        else nextMap[chatId] = remaining;
+        const live = sourceState.sources.filter((source) => isStoredSource(source.sourceId));
+        writeSourceIndex(live, nextMap);
+      }
+      return liveConversationSources(chatId);
+    },
+
     saveSource(value) {
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
         throw new StoreError("io", "A source upload needs an object with name and markdown.");
@@ -1154,7 +1286,16 @@ export function openLearningPathStore(dataDirectory: string): LearningPathStore 
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
       const remaining = sourceState.sources.filter((source) => source.sourceId !== id);
-      if (remaining.length !== sourceState.sources.length) writeSourceIndex(remaining);
+      let attachmentsChanged = false;
+      const nextMap: Record<string, string[]> = {};
+      for (const [conversationId, ids] of Object.entries(sourceState.conversationSources)) {
+        const kept = ids.filter((candidate) => candidate !== id);
+        if (kept.length !== ids.length) attachmentsChanged = true;
+        if (kept.length > 0) nextMap[conversationId] = kept;
+      }
+      if (remaining.length !== sourceState.sources.length || attachmentsChanged) {
+        writeSourceIndex(remaining, nextMap);
+      }
     },
 
     listSourceIds: () => listSourceIdsImpl(),

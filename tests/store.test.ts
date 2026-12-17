@@ -406,6 +406,43 @@ test("source uploads dedupe by content hash and keep metadata across restart", (
   assert.deepEqual(openLearningPathStore(dir).sources(), [second.reference]);
 });
 
+test("conversation source attachments persist, detach cleanly and prune on source removal", (t) => {
+  const dir = directory(t);
+  const store = openLearningPathStore(dir);
+  const first = store.saveSource({ name: "syllabus.md", markdown: "# Syllabus" }).reference;
+  const second = store.saveSource({ name: "chapter1.md", markdown: "# Chapter 1" }).reference;
+
+  assert.deepEqual(store.conversationSources("chat-a"), []);
+  const attached = store.attachConversationSources("chat-a", [first.sourceId, second.sourceId, first.sourceId]);
+  assert.deepEqual(attached.map((source) => source.sourceId), [first.sourceId, second.sourceId]);
+  assert.deepEqual(store.conversationSources("chat-b"), []);
+
+  const reopened = openLearningPathStore(dir);
+  assert.deepEqual(reopened.conversationSources("chat-a").map((source) => source.sourceId), [
+    first.sourceId,
+    second.sourceId,
+  ]);
+  assert.deepEqual(reopened.conversationSources("chat-b"), []);
+
+  const afterDetach = reopened.detachConversationSource("chat-a", first.sourceId);
+  assert.deepEqual(afterDetach.map((source) => source.sourceId), [second.sourceId]);
+  assert.equal(reopened.readSource(first.sourceId), "# Syllabus", "detaching keeps the stored source file");
+
+  reopened.removeSource(second.sourceId);
+  assert.deepEqual(reopened.conversationSources("chat-a"), []);
+  const envelope = JSON.parse(read(dir, path.join(SOURCES_DIRECTORY, SOURCE_INDEX_FILE)));
+  assert.equal(envelope.conversationSources, undefined, "empty attachment map is omitted from index.json");
+
+  assert.throws(
+    () => reopened.attachConversationSources("chat-a", [UUID]),
+    /Unknown uploaded source/,
+  );
+  assert.throws(
+    () => reopened.attachConversationSources("   ", [first.sourceId]),
+    /Invalid conversation ID/,
+  );
+});
+
 test("refuses a corrupt or newer source index without touching uploads", (t) => {
   for (const content of [
     "{ not json",
@@ -416,6 +453,18 @@ test("refuses a corrupt or newer source index without touching uploads", (t) => 
       sources: [{ sourceId: "../outside", name: "x.md", uploadedAt: AT }],
     }),
     JSON.stringify({ schemaVersion: STORE_SCHEMA_VERSION + 1, revision: 0, sources: [] }),
+    JSON.stringify({
+      schemaVersion: STORE_SCHEMA_VERSION,
+      revision: 0,
+      sources: [],
+      conversationSources: "nope",
+    }),
+    JSON.stringify({
+      schemaVersion: STORE_SCHEMA_VERSION,
+      revision: 0,
+      sources: [],
+      conversationSources: { "chat-a": ["../outside"] },
+    }),
   ]) {
     const dir = directory(t);
     fs.mkdirSync(path.join(dir, SOURCES_DIRECTORY), { recursive: true });

@@ -267,6 +267,20 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
     conversations.set(snapshot.id, structuredClone(snapshot));
   }
   const uploaded: { name: string; markdown: string }[] = [];
+  const uploadedById = new Map<string, { sourceId: string; name: string }>();
+  const conversationSources = new Map<string, string[]>();
+  const sourcesFor = (conversationId: string): { sourceId: string; name: string }[] =>
+    (conversationSources.get(conversationId) ?? [])
+      .map((sourceId) => uploadedById.get(sourceId))
+      .filter((entry): entry is { sourceId: string; name: string } => entry !== undefined);
+  const attachSources = (conversationId: string, sourceIds: readonly string[]): void => {
+    const existing = conversationSources.get(conversationId) ?? [];
+    const next = [...existing];
+    for (const sourceId of sourceIds) {
+      if (!next.includes(sourceId)) next.push(sourceId);
+    }
+    conversationSources.set(conversationId, next);
+  };
   const notificationListeners: ((event: { pluginId: string; topic: string; data?: unknown }) => void)[] = [];
   const resyncListeners: (() => void)[] = [];
   let sequence = 0;
@@ -597,12 +611,21 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
         sequence += 1;
         const created = makeConversation(`conversation-${sequence}`);
         conversations.set(created.id, created);
-        return Promise.resolve({ conversation: structuredClone(created) } as T);
+        if (Array.isArray(value.sourceIds)) {
+          attachSources(created.id, value.sourceIds.map(String));
+        }
+        return Promise.resolve({
+          conversation: structuredClone(created),
+          sources: sourcesFor(created.id),
+        } as T);
       }
       case "architect.get": {
         const found = conversations.get(value.id);
         if (!found) return Promise.reject(new Error(`Unknown conversation: ${String(value.id)}`));
-        return Promise.resolve({ conversation: structuredClone(found) } as T);
+        return Promise.resolve({
+          conversation: structuredClone(found),
+          sources: sourcesFor(found.id),
+        } as T);
       }
       case "architect.progress": {
         const found = conversations.get(value.id);
@@ -623,6 +646,9 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
       case "architect.send": {
         const found = conversations.get(value.id);
         if (!found) return Promise.reject(new Error(`Unknown conversation: ${String(value.id)}`));
+        if (Array.isArray(value.sourceIds)) {
+          attachSources(found.id, value.sourceIds.map(String));
+        }
         found.messages = [
           ...found.messages,
           { role: "user", content: value.text, timestamp: Date.now() },
@@ -630,7 +656,19 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
         found.status = "running";
         found.updatedAt = "2026-02-01T00:00:00.000Z";
         conversations.set(found.id, found);
-        return Promise.resolve({ conversation: structuredClone(found) } as T);
+        return Promise.resolve({
+          conversation: structuredClone(found),
+          sources: sourcesFor(found.id),
+        } as T);
+      }
+      case "architect.detachSource": {
+        const found = conversations.get(value.id);
+        if (!found) return Promise.reject(new Error(`Unknown conversation: ${String(value.id)}`));
+        const remaining = (conversationSources.get(found.id) ?? []).filter(
+          (sourceId) => sourceId !== String(value.sourceId),
+        );
+        conversationSources.set(found.id, remaining);
+        return Promise.resolve({ sources: sourcesFor(found.id) } as T);
       }
       case "architect.abort": {
         const found = conversations.get(value.id);
@@ -785,12 +823,22 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
         return Promise.resolve({ sessions: [...seen.values()] } as T);
       }
       case "sources.list":
-        return Promise.resolve({ sources: [...uploaded] } as T);
+        return Promise.resolve({
+          sources: value.conversationId ? sourcesFor(String(value.conversationId)) : [...uploaded],
+        } as T);
       case "sources.save": {
         uploaded.push({ name: value.name, markdown: value.markdown });
+        const reference = { sourceId: `source-${uploaded.length}`, name: String(value.name) };
+        uploadedById.set(reference.sourceId, reference);
+        if (typeof value.conversationId === "string") {
+          attachSources(value.conversationId, [reference.sourceId]);
+        }
         return Promise.resolve({
-          reference: { sourceId: `source-${uploaded.length}`, name: value.name },
+          reference,
           deduplicated: false,
+          ...(typeof value.conversationId === "string"
+            ? { conversationSources: sourcesFor(value.conversationId) }
+            : {}),
         } as T);
       }
       case "workspace.list":

@@ -57,6 +57,12 @@ export interface ArchitectPaneOptions {
   readonly uploadTarget?: () => ArchitectUploadTarget | null;
 }
 
+/** One uploaded source attached to the current draft or Architect conversation. */
+export interface AttachedSource {
+  readonly sourceId: string;
+  readonly name: string;
+}
+
 interface TextPart {
   readonly type?: unknown;
   readonly text?: unknown;
@@ -149,6 +155,11 @@ export function createArchitectPane(
   uploadRow.append(fileInput);
   root.append(uploadRow);
 
+  const attachedRow = element(document, "div", "lp-attached-sources");
+  attachedRow.setAttribute("aria-label", "Sources attached to this conversation");
+  attachedRow.hidden = true;
+  root.append(attachedRow);
+
   const modelHint = element(document, "p", "lp-model-hint");
   root.append(modelHint);
   const composerHost = element(document, "div", "lp-composer-host");
@@ -156,12 +167,14 @@ export function createArchitectPane(
   container.append(root);
 
   let conversation: PluginAgentSnapshot | null = null;
+  let attachedSources: AttachedSource[] = [];
   let draft = "";
   let model: PluginModelValue | undefined;
   let thinking: ThinkingLevel | undefined;
   let sending = false;
   let creating = false;
   let uploading = false;
+  let detaching = false;
   let error: string | null = null;
   let historyHandles: PluginWidgetHandle<unknown>[] = [];
   let liveHandles: PluginWidgetHandle<unknown>[] = [];
@@ -207,6 +220,94 @@ export function createArchitectPane(
   );
 
   const busy = (): boolean => creating || sending || conversation?.status === "running";
+
+  function clearUploadStatus(): void {
+    uploadStatus.textContent = "";
+    uploadStatus.className = "lp-upload-status";
+    delete uploadStatus.dataset.state;
+  }
+
+  function addAttachedSource(source: AttachedSource): void {
+    if (attachedSources.some((existing) => existing.sourceId === source.sourceId)) return;
+    attachedSources = [...attachedSources, { sourceId: source.sourceId, name: source.name }];
+    renderAttachedSources();
+  }
+
+  function setAttachedSources(sources: readonly AttachedSource[]): void {
+    const seen = new Set<string>();
+    const next: AttachedSource[] = [];
+    for (const source of sources) {
+      if (seen.has(source.sourceId)) continue;
+      seen.add(source.sourceId);
+      next.push({ sourceId: source.sourceId, name: source.name });
+    }
+    attachedSources = next;
+    renderAttachedSources();
+  }
+
+  async function detachAttachedSource(source: AttachedSource): Promise<void> {
+    if (signal.aborted || disposed || busy() || uploading || detaching) return;
+    const current = conversation;
+    if (!current) {
+      attachedSources = attachedSources.filter((candidate) => candidate.sourceId !== source.sourceId);
+      renderAttachedSources();
+      uploadStatus.textContent = `Removed ${source.name} from this draft.`;
+      uploadStatus.className = "lp-upload-status";
+      delete uploadStatus.dataset.state;
+      return;
+    }
+    const targetVersion = loadVersion;
+    detaching = true;
+    renderAttachedSources();
+    try {
+      const result = await ctx.call<{ sources?: AttachedSource[] }>("architect.detachSource", {
+        id: current.id,
+        sourceId: source.sourceId,
+      });
+      if (signal.aborted || disposed || loadVersion !== targetVersion) return;
+      if (Array.isArray(result.sources)) {
+        setAttachedSources(result.sources);
+      } else {
+        attachedSources = attachedSources.filter((candidate) => candidate.sourceId !== source.sourceId);
+        renderAttachedSources();
+      }
+      uploadStatus.textContent = `Removed ${source.name} from this conversation.`;
+      uploadStatus.className = "lp-upload-status";
+      delete uploadStatus.dataset.state;
+    } catch (problem) {
+      if (signal.aborted || disposed || loadVersion !== targetVersion) return;
+      uploadStatus.textContent = `Could not remove ${source.name}: ${errorMessage(problem)}`;
+      uploadStatus.dataset.state = "error";
+    } finally {
+      detaching = false;
+      if (!signal.aborted && !disposed) renderAttachedSources();
+    }
+  }
+
+  function renderAttachedSources(): void {
+    if (disposed || signal.aborted) return;
+    attachedRow.replaceChildren();
+    attachedRow.hidden = attachedSources.length === 0;
+    const locked = busy() || uploading || detaching;
+    for (const source of attachedSources) {
+      const chip = element(document, "span", "lp-source-chip");
+      chip.dataset.sourceId = source.sourceId;
+      chip.append(element(document, "span", "lp-source-chip-name", source.name));
+      const remove = element(document, "button", "lp-source-chip-remove", "×");
+      remove.type = "button";
+      remove.disabled = locked;
+      remove.setAttribute(
+        "aria-label",
+        `Remove ${source.name} from this ${conversation ? "conversation" : "draft"}`,
+      );
+      remove.title = `Remove ${source.name}`;
+      remove.addEventListener("click", () => {
+        void detachAttachedSource(source);
+      }, { signal });
+      chip.append(remove);
+      attachedRow.append(chip);
+    }
+  }
 
   const composerProps = (): PluginStandardComposerProps => ({
     composer: {
@@ -268,6 +369,7 @@ export function createArchitectPane(
         ? `New Architect conversation: ${model.provider}:${model.id}${thinking ? ` · ${thinking} thinking` : ""}.`
         : "Choose an Architect model below, or use the configured default (host strong slot or plugin override). The choice applies when you send your first message.";
     composerHandle?.update(composerProps());
+    renderAttachedSources();
   }
 
   function renderStatus(): void {
@@ -421,6 +523,10 @@ export function createArchitectPane(
     if (disposed || signal.aborted) return;
     ++loadVersion;
     conversation = snapshot;
+    if (snapshot === null) {
+      attachedSources = [];
+      clearUploadStatus();
+    }
     error = null;
     renderMessages();
     renderStatus();
@@ -441,6 +547,8 @@ export function createArchitectPane(
       model = undefined;
       thinking = undefined;
     }
+    attachedSources = [];
+    clearUploadStatus();
     setConversation(null);
   }
 
@@ -451,8 +559,14 @@ export function createArchitectPane(
     renderStatus();
     updateComposer();
     try {
-      const result = await ctx.call<{ conversation: PluginAgentSnapshot }>("architect.create", {
+      const result = await ctx.call<{
+        conversation: PluginAgentSnapshot;
+        sources?: AttachedSource[];
+      }>("architect.create", {
         requestId: requestId(),
+        ...(attachedSources.length > 0
+          ? { sourceIds: attachedSources.map((source) => source.sourceId) }
+          : {}),
         ...(model
           ? {
               model: {
@@ -465,6 +579,7 @@ export function createArchitectPane(
       });
       if (signal.aborted || disposed) return null;
       newDraft = false;
+      if (Array.isArray(result.sources)) setAttachedSources(result.sources);
       setConversation(result.conversation);
       return result.conversation.id;
     } catch (problem) {
@@ -483,13 +598,18 @@ export function createArchitectPane(
     if (signal.aborted || disposed) return;
     const version = ++loadVersion;
     try {
-      const result = await ctx.call<{ conversation: PluginAgentSnapshot }>("architect.get", {
+      const result = await ctx.call<{
+        conversation: PluginAgentSnapshot;
+        sources?: AttachedSource[];
+      }>("architect.get", {
         id: conversationId,
       });
       if (signal.aborted || disposed || version !== loadVersion) return;
       model = undefined;
       thinking = undefined;
       newDraft = false;
+      clearUploadStatus();
+      setAttachedSources(Array.isArray(result.sources) ? result.sources : []);
       setConversation(result.conversation);
     } catch (problem) {
       if (signal.aborted || disposed || version !== loadVersion) return;
@@ -545,13 +665,17 @@ export function createArchitectPane(
     renderStatus();
     updateComposer();
     try {
-      const result = await ctx.call<{ conversation: PluginAgentSnapshot }>("architect.send", {
+      const result = await ctx.call<{
+        conversation: PluginAgentSnapshot;
+        sources?: AttachedSource[];
+      }>("architect.send", {
         id: conversation.id,
         text,
         requestId: requestId(),
       });
       if (signal.aborted || disposed) return;
       draft = "";
+      if (Array.isArray(result.sources)) setAttachedSources(result.sources);
       setConversation(result.conversation);
     } catch (problem) {
       if (signal.aborted || disposed) return;
@@ -597,6 +721,7 @@ export function createArchitectPane(
     uploading = true;
     uploadButton.update({ label: "Upload PDF or text", disabled: true });
     workspaceUploadButton.update({ label: "Add to workspace", disabled: true });
+    renderAttachedSources();
     uploadStatus.className = "lp-upload-status";
     delete uploadStatus.dataset.state;
     try {
@@ -610,29 +735,45 @@ export function createArchitectPane(
       if (!signal.aborted && !disposed) {
         uploadButton.update({ disabled: false });
         workspaceUploadButton.update({ disabled: false });
+        renderAttachedSources();
       }
     }
   }
 
-  /** The default corpus flow: convert and store once in the global, hash-
-   * deduplicated source library. Notices surface here, as always. */
+  /** The default corpus flow: convert, store once in the hash-deduplicated
+   * source library, and attach strictly to the current draft or conversation. */
   async function uploadToSources(file: File): Promise<void> {
+    const targetVersion = loadVersion;
+    const targetConversationId = conversation?.id ?? null;
     uploadStatus.textContent = `Converting ${file.name}…`;
     try {
       const converted = await ctx.documents.toMarkdown(file, { signal });
-      if (signal.aborted || disposed) return;
-      const saved = await ctx.call<{ reference: { name: string }; deduplicated: boolean }>(
+      if (signal.aborted || disposed || loadVersion !== targetVersion) return;
+      const saved = await ctx.call<{
+        reference: AttachedSource;
+        deduplicated: boolean;
+        conversationSources?: AttachedSource[];
+      }>(
         "sources.save",
-        { name: converted.name, markdown: converted.markdown },
+        {
+          name: converted.name,
+          markdown: converted.markdown,
+          ...(targetConversationId === null ? {} : { conversationId: targetConversationId }),
+        },
       );
-      if (signal.aborted || disposed) return;
+      if (signal.aborted || disposed || loadVersion !== targetVersion) return;
+      if (Array.isArray(saved.conversationSources)) {
+        setAttachedSources(saved.conversationSources);
+      } else {
+        addAttachedSource(saved.reference);
+      }
       const notices = converted.notices.length > 0 ? ` ${converted.notices.join(" ")}` : "";
       uploadStatus.textContent = saved.deduplicated
-        ? `${saved.reference.name} was already in your sources.${notices}`
+        ? `Attached ${saved.reference.name} (already in your sources).${notices}`
         : `Added ${saved.reference.name} to your sources.${notices}`;
       uploadStatus.dataset.state = "success";
     } catch (problem) {
-      if (signal.aborted || disposed) return;
+      if (signal.aborted || disposed || loadVersion !== targetVersion) return;
       uploadStatus.textContent = `Could not use ${file.name}: ${errorMessage(problem)}`;
       uploadStatus.dataset.state = "error";
     }

@@ -26,6 +26,7 @@ import type {
 } from "learnharness-plugin-api";
 import {
   ARCHITECT_DEFINITION_ID,
+  conversationScopedSources,
   registerArchitect,
 } from "./architect-agent.ts";
 import type { ArchitectRegistration } from "./architect-agent.ts";
@@ -69,6 +70,7 @@ import type { PivotAction } from "./session-links.ts";
 import {
   MAX_SOURCE_BYTES,
   THINKING_LEVELS,
+  assertSourceId,
   openLearningPathStore,
 } from "./store.ts";
 import type {
@@ -96,6 +98,25 @@ export {
 
 const MAX_REQUEST_ID = 200;
 const MAX_MESSAGE_CHARS = 100_000;
+const MAX_ATTACHED_SOURCES = 50;
+
+function readSourceIds(raw: unknown): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error("sourceIds must be an array of UUID strings.");
+  if (raw.length > MAX_ATTACHED_SOURCES) {
+    throw new Error(`sourceIds may include at most ${MAX_ATTACHED_SOURCES} entries.`);
+  }
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const entry of raw) {
+    const id = assertSourceId(entry);
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
 /** Bounded in-memory dedupe for a retried create within one activation. */
 const MAX_CREATE_REQUESTS = 50;
 
@@ -917,18 +938,39 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     };
   });
 
-  handle("sources.list", () => ({ sources: store.sources() }));
+  handle("sources.list", (input) => {
+    const value = input === undefined ? {} : object(input, "sources.list");
+    if (value.conversationId !== undefined) {
+      const conversationId = readText(value.conversationId, "conversationId", { max: 128 });
+      return { sources: conversationScopedSources(store, conversationId) };
+    }
+    return { sources: store.sources() };
+  });
   handle("sources.save", (input) => {
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     const value = object(input, "sources.save");
     const name = readText(value.name, "name", { max: 300, trim: true });
     const markdown = readText(value.markdown, "markdown", { max: MAX_SOURCE_BYTES });
+    const conversationId =
+      value.conversationId === undefined
+        ? null
+        : readText(value.conversationId, "conversationId", { max: 128 });
+    if (conversationId) ctx.agents.get(conversationId);
     const saved = store.saveSource({ name, markdown });
+    if (conversationId) {
+      store.attachConversationSources(conversationId, [saved.reference.sourceId]);
+    }
     emit(EVENT_SOURCES_CHANGED, {
       sourceId: saved.reference.sourceId,
       deduplicated: saved.deduplicated,
+      ...(conversationId === null ? {} : { conversationId }),
     });
-    return saved;
+    return {
+      ...saved,
+      ...(conversationId === null
+        ? {}
+        : { conversationSources: conversationScopedSources(store, conversationId) }),
+    };
   });
 
   // ---- Workspace (learner-owned material) ---------------------------------
@@ -1336,13 +1378,25 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
   handle("architect.create", async (input) => {
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     const value = input === undefined ? {} : object(input, "architect.create");
+    const sourceIds = readSourceIds(value.sourceIds);
+    for (const sourceId of sourceIds) {
+      if (store.readSource(sourceId) === null) {
+        throw new Error(`Unknown uploaded source: ${sourceId}.`);
+      }
+    }
     const requestId =
       value.requestId === undefined ? null : readRequestId(value.requestId);
     if (requestId) {
       const existing = createRequests.get(requestId);
       if (existing) {
         try {
-          return { conversation: ctx.agents.get(existing), deduplicated: true };
+          const conversation = ctx.agents.get(existing);
+          if (sourceIds.length > 0) store.attachConversationSources(conversation.id, sourceIds);
+          return {
+            conversation,
+            deduplicated: true,
+            sources: conversationScopedSources(store, conversation.id),
+          };
         } catch {
           createRequests.delete(requestId);
         }
@@ -1354,6 +1408,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     ensureRegistered(model);
     debug("architect.create.model", { provider: model.provider, id: model.id });
     const conversation = ctx.agents.create(ARCHITECT_DEFINITION_ID);
+    if (sourceIds.length > 0) store.attachConversationSources(conversation.id, sourceIds);
     activeChatId = conversation.id;
     watch(conversation.id);
     if (requestId) {
@@ -1368,7 +1423,11 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       kind: "created",
       status: conversation.status,
     });
-    return { conversation, deduplicated: false };
+    return {
+      conversation,
+      deduplicated: false,
+      sources: conversationScopedSources(store, conversation.id),
+    };
   });
 
   handle("architect.list", () => ({ conversations: ctx.agents.list() }));
@@ -1377,7 +1436,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const id = readText(object(input, "architect.get").id, "id", { max: 128 });
     const conversation = ctx.agents.get(id);
     watch(id);
-    return { conversation };
+    return { conversation, sources: conversationScopedSources(store, id) };
   });
 
   // Stream ticks read live state only; committed history comes from architect.get.
@@ -1404,6 +1463,11 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const text = readText(value.text, "text", { max: MAX_MESSAGE_CHARS });
     if (text.trim().length === 0) throw new Error("text must not be blank.");
     const requestId = readRequestId(value.requestId);
+    const sourceIds = readSourceIds(value.sourceIds);
+    if (sourceIds.length > 0) {
+      ctx.agents.get(id);
+      store.attachConversationSources(id, sourceIds);
+    }
     activeChatId = id;
     watch(id);
     debug("architect.send.request", { id, requestId, characters: text.length });
@@ -1414,7 +1478,18 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       kind: "sent",
       status: conversation.status,
     });
-    return { conversation };
+    return { conversation, sources: conversationScopedSources(store, id) };
+  });
+
+  handle("architect.detachSource", (input) => {
+    if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
+    const value = object(input, "architect.detachSource");
+    const id = readText(value.id, "id", { max: 128 });
+    const sourceId = assertSourceId(value.sourceId);
+    ctx.agents.get(id);
+    store.detachConversationSource(id, sourceId);
+    emit(EVENT_SOURCES_CHANGED, { sourceId, conversationId: id, detached: true });
+    return { sources: conversationScopedSources(store, id) };
   });
 
   handle("architect.abort", (input) => {

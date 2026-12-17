@@ -1045,6 +1045,60 @@ details.lp-chat-reasoning > summary {
   display: none;
 }
 
+.lp-attached-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.lp-attached-sources[hidden] {
+  display: none;
+}
+
+.lp-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--muted, transparent);
+  color: var(--foreground);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.lp-source-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-source-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground, var(--foreground));
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lp-source-chip-remove:hover:not(:disabled) {
+  color: var(--destructive, #ef4444);
+}
+
+.lp-source-chip-remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .lp-model-hint {
   margin: 0;
   color: var(--muted-foreground, var(--foreground));

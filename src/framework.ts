@@ -154,8 +154,8 @@ export function buildArchitectSystemPrompt(options: ArchitectPromptOptions = {})
 
     [
       "## Source grounding",
-      "Do not require the learner to supply a reference. If the learner has uploaded a source, use it even if they did not name it in their message. Otherwise choose one or two reputable primary textbooks, university courses or authoritative specifications you know well; tell the learner which you chose. Do not block path creation to ask for a source.",
-      "Call list_uploaded_sources at the start of a new path to check for uploaded reading material. If none exists and the learner has not named a source, proceed with your own source choice.",
+      "Do not require the learner to supply a reference. If the learner has attached an uploaded source to this conversation, use it even if they did not name it in their message. Otherwise choose one or two reputable primary textbooks, university courses or authoritative specifications you know well; tell the learner which you chose. Do not block path creation to ask for a source.",
+      "Call list_uploaded_sources at the start of a new path to check for reading material uploaded to this conversation. If none is attached and the learner has not named a source, proceed with your own source choice.",
       "Every path has a source spine in exactly one mode:",
       '- "canonical": learner-provided or Architect-chosen references. Give each a title and kind ("textbook", "course" or "specification"); include author and edition only when known.',
       '- "uploaded": the learner\'s uploaded corpus. Use list_uploaded_sources for real sourceIds. For initial path design, read the converted document\'s contents/table of contents, chapter headings and brief introductions via bounded chunks; combine that structure with your subject knowledge to build the outline. Do not read the whole book or demand full chapter text before drafting. Align concepts and nodes to actual chapters so the learner can read a chapter then drill down with an agent. Read deeper only when an ambiguous heading needs clarification. Add canonical supplements only to patch genuine gaps.',

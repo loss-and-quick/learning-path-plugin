@@ -606,6 +606,17 @@ test("switching the shared Architect model is refused while a conversation is ru
   assert.equal(h.definitions.get(ARCHITECT_DEFINITION_ID)?.model.id, "other-model");
 });
 
+test("aborting an idle Architect conversation does not interrupt a different running conversation", async (t) => {
+  const h = host(t);
+  const idleId = await createConversation(h);
+  const runningId = await createConversation(h);
+  await h.call("architect.send", { id: runningId, text: "Design a path", requestId: "req-running" });
+
+  const result = await h.call<{ conversation: { id: string; status: string } }>("architect.abort", { id: idleId });
+  assert.equal(result.conversation.id, idleId);
+  assert.equal(h.records.get(runningId)?.status, "running");
+});
+
 test("a settings model change waits for the running Architect conversation instead of cancelling it", async (t) => {
   const h = host(t);
   const chatId = await createConversation(h);

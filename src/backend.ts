@@ -1597,10 +1597,6 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const id = readText(value.id, "id", { max: 128 });
     // Aborting an idle/interrupted run is already a no-op; a retried request ID is accepted.
     if (value.requestId !== undefined) readRequestId(value.requestId);
-    const running = runningArchitectConversation();
-    if (running && running !== id) {
-      throw new Error("Another Architect conversation is still running. Stop it or wait before aborting this conversation.");
-    }
     ctx.agents.abort(id);
     const conversation = ctx.agents.get(id);
     watch(id);

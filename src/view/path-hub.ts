@@ -1,7 +1,7 @@
 /** Path Hub view.
  *
  * One plugin view with four cooperating surfaces:
- * - a header bar with path switcher, Create a Path, Refine Path and progress;
+ * - a header bar with path switcher, New path, Architect editing and progress;
  * - the path pane: the module-lane roadmap (one lane per module, node cards,
  *   no arrows, dates or order pressure);
  * - the Architect chat pane (`mountStandardComposer` + `mountMarkdown`);
@@ -190,8 +190,9 @@ export function mountPathHub(
 
   const createHost = element(document, "span", "lp-button-host");
   const refineHost = element(document, "span", "lp-button-host");
+  const workspaceHost = element(document, "span", "lp-button-host");
   const exportHost = element(document, "span", "lp-button-host");
-  headerActions.append(createHost, refineHost, exportHost);
+  headerActions.append(createHost, refineHost, workspaceHost, exportHost);
   const summary = element(document, "p", "lp-progress-summary");
   summary.setAttribute("aria-live", "polite");
   headerActions.append(summary);
@@ -219,7 +220,7 @@ export function mountPathHub(
     document,
     "p",
     "lp-empty-state",
-    "No learning paths yet. Use Create a Path to talk to the Architect.",
+    "No learning paths yet. Use New path to talk to the Architect.",
   );
   pathPane.append(roadmapHost, pathEmpty);
   const architectContainer = element(document, "div", "lp-architect-pane");
@@ -230,7 +231,7 @@ export function mountPathHub(
   // of the learner's viewport: the roadmap and the Architect conversation keep
   // their width, and the inspector opens on node selection and closes on demand.
   // The frame itself never scrolls: an inner scroller owns the overflow (so the
-  // title bar can auto-hide out of the way while scrolling down and come back
+  // title bar stays visible while scrolling through the content
   // on the way up). Dragging the bar moves the whole window (vertically and
   // horizontally) away from its pinned spot; a drag grip on the left edge
   // resizes it; an Expand toggle stretches it across the whole hub.
@@ -241,9 +242,11 @@ export function mountPathHub(
   // works in, never a separate pane stacked underneath the details.
   const inspectorContainer = element(document, "aside", "lp-inspector-pane");
   inspectorContainer.setAttribute("aria-label", "Node details and workspace");
+  inspectorContainer.tabIndex = -1;
   inspectorContainer.hidden = true;
   const inspectorGrip = element(document, "div", "lp-inspector-grip");
-  inspectorGrip.setAttribute("aria-hidden", "true");
+  inspectorGrip.tabIndex = 0;
+  inspectorGrip.setAttribute("aria-label", "Resize inspector; press Enter or Space to reset");
   inspectorGrip.title = "Drag to resize · double-click to reset";
   const inspectorScroll = element(document, "div", "lp-inspector-scroll");
   const inspectorBar = element(document, "div", "lp-inspector-bar");
@@ -293,9 +296,7 @@ export function mountPathHub(
    * measured default); null until the first bar drag, and a double-click on
    * the bar resets it. The offset survives refreshes and re-pinning. */
   let inspectorOffset: { x: number; y: number } | null = null;
-  /** Last inspector scroll offset and node: scrolling down fades the title bar
-   * out of the way, and switching nodes rewinds to the top with it visible. */
-  let inspectorScrollTop = 0;
+  /** Last inspector node: switching nodes rewinds the window's content to the top. */
   let lastInspectorNodeId: string | null = null;
   /** The learner closed the detailed view; refreshes keep it closed. */
   let nodeDeselected = false;
@@ -303,8 +304,10 @@ export function mountPathHub(
    * refreshes and node switches (the ledger is for the path, not one node);
    * a closed window or a new path resets to the details tab. */
   let inspectorTab: "details" | "workspace" = "details";
+  /** True when the header opened the workspace without selecting a node. */
+  let workspaceWindowOpen = false;
   /** Whether the Architect pane is visible. Visibility is separate from
-   * refinement: Create a Path also opens the pane, but on a fresh draft rather
+   * refinement: New path also opens the pane, but on a fresh draft rather
    * than the selected path's conversation. */
   let architectOpen = restoreState.hasSnapshot ? restoreState.architectOpen : false;
   /** Path whose Architect conversation was last opened automatically. Background
@@ -430,6 +433,7 @@ export function mountPathHub(
   function selectNode(nodeId: string | null): void {
     if (disposed || signal.aborted) return;
     selectedNodeId = nodeId;
+    if (nodeId !== null) workspaceWindowOpen = false;
     // Closing the detailed view is an explicit learner choice: background
     // refreshes must not silently reselect a node and reopen the window.
     nodeDeselected = nodeId === null;
@@ -651,9 +655,20 @@ export function mountPathHub(
     inspectorContainer.style.top = `${pinnedTop + (inspectorOffset?.y ?? 0)}px`;
     const hubRect = root.getBoundingClientRect();
     if (hubRect.width === 0) return;
-    const width = Math.max(Math.min(inspectorWidth ?? hubRect.width / 2 - 10, hubRect.width), 0);
+    const viewportWidth = view.innerWidth > 0 ? view.innerWidth : hubRect.right;
+    const availableWidth = Math.max(Math.min(hubRect.width, viewportWidth), 0);
+    const defaultWidth = hubRect.width < 640 ? availableWidth : availableWidth / 2 - 10;
+    const width = Math.max(
+      Math.min(inspectorWidth ?? defaultWidth, availableWidth),
+      availableWidth === 0 ? 0 : Math.min(280, availableWidth),
+    );
     inspectorContainer.style.width = `${width}px`;
-    inspectorContainer.style.left = `${hubRect.right - width + (inspectorOffset?.x ?? 0)}px`;
+    const defaultLeft = hubRect.right - width;
+    const minLeft = Math.max(0, hubRect.left);
+    const maxLeft = Math.max(minLeft, viewportWidth - width);
+    const left = Math.max(Math.min(defaultLeft + (inspectorOffset?.x ?? 0), maxLeft), minLeft);
+    if (inspectorOffset) inspectorOffset.x = left - defaultLeft;
+    inspectorContainer.style.left = `${left}px`;
   }
 
   function toggleInspectorExpanded(next: boolean): void {
@@ -666,21 +681,6 @@ export function mountPathHub(
     );
     positionInspector();
   }
-
-  // The title bar rides at the top of the details, but it must not squat over
-  // the content: scrolling down fades it out of the way, and scrolling up (or
-  // reaching the top) brings the title and its controls back within reach.
-  inspectorScroll.addEventListener(
-    "scroll",
-    () => {
-      if (disposed || signal.aborted) return;
-      const top = inspectorScroll.scrollTop;
-      const hide = top > 24 && top > inspectorScrollTop;
-      inspectorScrollTop = top;
-      inspectorBar.classList.toggle("lp-inspector-bar-hidden", hide);
-    },
-    { passive: true },
-  );
 
   // Drag the bar to move the window — vertically and horizontally — off its
   // pinned spot: the dragged offset survives refreshes and rides along with
@@ -712,8 +712,16 @@ export function mountPathHub(
       // it, but never tuck under a header on the way up.
       const minY = 0;
       const maxY = height > 0 ? Math.max(height - 96 - pinnedTop, minY) : Number.MAX_SAFE_INTEGER;
+      const hubRect = root.getBoundingClientRect();
+      const viewportWidth = view?.innerWidth ?? hubRect.right;
+      const width = inspectorContainer.getBoundingClientRect().width || inspectorContainer.offsetWidth;
+      const defaultLeft = hubRect.right - width;
+      const minLeft = Math.max(0, hubRect.left);
+      const maxLeft = Math.max(minLeft, viewportWidth - width);
+      const requestedLeft = defaultLeft + startOffset.x + (move.clientX - startX);
+      const left = Math.max(Math.min(requestedLeft, maxLeft), minLeft);
       inspectorOffset = {
-        x: startOffset.x + (move.clientX - startX),
+        x: left - defaultLeft,
         y: Math.max(Math.min(startOffset.y + (move.clientY - startY), maxY), minY),
       };
       positionInspector();
@@ -749,7 +757,15 @@ export function mountPathHub(
     const onMove = (move: PointerEvent): void => {
       if (move.pointerId !== event.pointerId) return;
       const hubRect = root.getBoundingClientRect();
-      inspectorWidth = Math.max(280, Math.min(startWidth + (startX - move.clientX), hubRect.width));
+      const view = document.defaultView;
+      const availableWidth = Math.max(
+        Math.min(hubRect.width, view?.innerWidth ?? hubRect.width),
+        0,
+      );
+      inspectorWidth = Math.max(
+        availableWidth === 0 ? 0 : Math.min(280, availableWidth),
+        Math.min(startWidth + (startX - move.clientX), availableWidth),
+      );
       positionInspector();
     };
     const onEnd = (end: PointerEvent): void => {
@@ -762,26 +778,40 @@ export function mountPathHub(
     inspectorGrip.addEventListener("pointerup", onEnd);
     inspectorGrip.addEventListener("pointercancel", onEnd);
   });
-  inspectorGrip.addEventListener("dblclick", () => {
+  const resetInspectorWidth = (): void => {
     if (signal.aborted || disposed) return;
     inspectorWidth = null;
     positionInspector();
+  };
+  inspectorGrip.addEventListener("dblclick", resetInspectorWidth);
+  inspectorGrip.addEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    resetInspectorWidth();
   });
 
   function renderInspector(): void {
     if (disposed || signal.aborted) return;
     const node = path ? nodeById(path, selectedNodeId) : null;
-    inspectorContainer.hidden = node === null;
-    // A different node is fresh content: rewind to the top with the bar back
-    // in place. Background refreshes of the same node keep the learner's
-    // scroll position and the bar in whatever state the scrolling left it.
+    const wasHidden = inspectorContainer.hidden;
+    const visible = node !== null || workspaceWindowOpen;
+    inspectorContainer.hidden = !visible;
+    // A different node is fresh content: rewind to the top. Background refreshes
+    // of the same node keep the learner's scroll position.
     if (node?.id !== lastInspectorNodeId) {
       lastInspectorNodeId = node?.id ?? null;
-      inspectorScrollTop = 0;
       inspectorScroll.scrollTop = 0;
-      inspectorBar.classList.remove("lp-inspector-bar-hidden");
     }
-    if (node !== null) positionInspector();
+    if (visible) {
+      positionInspector();
+      if (wasHidden) {
+        try {
+          inspectorContainer.focus();
+        } catch {
+          // Test DOMs may not implement focus.
+        }
+      }
+    }
     // One window, two tabs: the label carries the honest item count (no
     // unread or new state anywhere), and exactly one content div shows.
     const itemCount = workspace?.items.length ?? 0;
@@ -817,6 +847,7 @@ export function mountPathHub(
       pathSelect.append(option);
     }
     pathSelect.disabled = summaries.length === 0;
+    pathLabel.hidden = summaries.length <= 1;
 
     goal.textContent = path?.goal ?? "Create a path, then follow its modules, nodes and child chats.";
 
@@ -838,9 +869,10 @@ export function mountPathHub(
     // conversation — never while it is open on a fresh new-path draft.
     const refineOn = architectOpen && path?.architectChatId === pane.conversationId();
     refineButton.update({
-      label: refineOn ? "Refine Path · on" : "Refine Path",
+      label: refineOn ? "Hide Architect" : "Edit selected path",
       variant: refineOn ? "secondary" : "outline",
     });
+    workspaceButton.update({ disabled: path === null });
     exportButton.update({ disabled: path === null });
     // Keep the Architect visible while there is no path yet: that is how one is made.
     architectContainer.hidden = !architectOpen && summaries.length > 0;
@@ -854,7 +886,7 @@ export function mountPathHub(
     renderHeader();
     // The overview is the dashboard over existing paths; an empty hub keeps a
     // single empty state (the path pane's) instead of two identical messages.
-    overviewContainer.hidden = summaries.length === 0;
+    overviewContainer.hidden = summaries.length <= 1;
     overview.render(summaries, selectedPathId);
     renderPathView();
     renderInspector();
@@ -972,6 +1004,7 @@ export function mountPathHub(
       } else {
         chatStatuses.clear();
         workspace = null;
+        workspaceWindowOpen = false;
       }
       ensureSelection();
       showError(null);
@@ -1323,18 +1356,17 @@ export function mountPathHub(
   const createButton = ctx.ui.mountButton(
     createHost,
     {
-      label: "Create a Path",
+      label: "New path",
       variant: "default",
       size: "sm",
       onClick: () => {
         if (signal.aborted || disposed) return;
         // Opening the pane on a fresh draft is creation, not refinement: the
-        // toggle label stays off, and pressing Refine Path still loads the
+        // toggle label stays off, and pressing Edit selected path still loads the
         // selected path's conversation. Render only after the draft is open,
         // or the label still reads the conversation startNew cleared.
         beginInteraction();
-        architectOpen = true;
-        pane.startNew();
+        if (pane.startNew()) architectOpen = true;
         renderHeader();
       },
     },
@@ -1345,12 +1377,12 @@ export function mountPathHub(
   const refineButton = ctx.ui.mountButton(
     refineHost,
     {
-      label: "Refine Path",
+      label: "Edit selected path",
       variant: "outline",
       size: "sm",
       onClick: async () => {
         if (signal.aborted || disposed) return;
-        // Already refining the selected path: the toggle closes the pane.
+        // The selected path's Architect conversation is already visible: hide it.
         if (architectOpen && path?.architectChatId === pane.conversationId()) {
           beginInteraction();
           architectOpen = false;
@@ -1360,12 +1392,12 @@ export function mountPathHub(
         beginInteraction();
         architectOpen = true;
         renderHeader();
-        // Refine Path always means the selected path's conversation, even over
+        // Editing always means the selected path's conversation, even over
         // an unsent draft or a new-path run in progress.
         if (path?.architectChatId) {
           if (pane.conversationId() !== path.architectChatId) await pane.load(path.architectChatId);
         } else if (!pane.conversationId()) {
-          pane.startNew();
+          if (!pane.startNew()) architectOpen = false;
         }
         // The conversation id drives the toggle label; repaint once it is in.
         renderHeader();
@@ -1374,6 +1406,28 @@ export function mountPathHub(
     { signal },
   );
   handles.push(refineButton);
+
+  const workspaceButton = ctx.ui.mountButton(
+    workspaceHost,
+    {
+      label: "Notes & files",
+      variant: "outline",
+      size: "sm",
+      disabled: true,
+      onClick: () => {
+        if (signal.aborted || disposed || !path) return;
+        beginInteraction();
+        selectedNodeId = null;
+        nodeDeselected = true;
+        workspaceWindowOpen = true;
+        inspectorTab = "workspace";
+        applySelection();
+        renderInspector();
+      },
+    },
+    { signal },
+  );
+  handles.push(workspaceButton);
 
   const exportButton = ctx.ui.mountButton(
     exportHost,
@@ -1439,6 +1493,7 @@ export function mountPathHub(
       iconOnly: true,
       onClick: () => {
         if (signal.aborted || disposed) return;
+        workspaceWindowOpen = false;
         selectNode(null);
       },
     },
@@ -1492,6 +1547,13 @@ export function mountPathHub(
     const id = pane.conversationId();
     if (id) void pane.load(id);
   });
+
+  const onInspectorKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || inspectorContainer.hidden || signal.aborted || disposed) return;
+    workspaceWindowOpen = false;
+    selectNode(null);
+  };
+  document.addEventListener("keydown", onInspectorKeydown, { signal });
 
   // A host resize can rewrap the header (its height changes with the goal
   // text), and scrolling the page moves the hub past the viewport top, so the

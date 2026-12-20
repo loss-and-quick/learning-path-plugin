@@ -126,6 +126,17 @@ test("the overview renders one honest-inventory card per path and none when empt
   }
 });
 
+test("one path hides the overview and redundant header selector", async () => {
+  const fixture = createViewFixture({ paths: [makePath()] });
+  try {
+    await mounted(fixture);
+    assert.equal(fixture.root.querySelector<HTMLElement>(".lp-overview-pane")?.hidden, true);
+    assert.equal(fixture.root.querySelector<HTMLElement>(".lp-path-field")?.hidden, true);
+  } finally {
+    fixture.restore();
+  }
+});
+
 test("an empty hub keeps a single empty state and hides the overview", async () => {
   const fixture = createViewFixture();
   try {

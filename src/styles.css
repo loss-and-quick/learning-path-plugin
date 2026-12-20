@@ -230,8 +230,6 @@
   padding: clamp(10px, 1.5vw, 16px) clamp(10px, 1.5vw, 16px) 6px;
   background: var(--card, var(--background));
   z-index: 1;
-  max-height: 4rem;
-  transition: max-height 160ms ease, padding-bottom 160ms ease, padding-top 160ms ease, opacity 160ms ease;
   /* The bar's empty space is the window's move handle (its tabs, buttons
      and grip keep their own cursors); touch drags move the window, never
      the page behind it. */
@@ -284,17 +282,6 @@
   align-items: center;
   gap: 4px;
   margin-left: auto;
-}
-
-/* Hidden while scrolling down: the bar collapses out of the way instead of
- * squatting over the details; scrolling up brings it back. */
-.lp-inspector-bar.lp-inspector-bar-hidden {
-  max-height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  opacity: 0;
-  overflow: hidden;
-  pointer-events: none;
 }
 
 /* The workspace ledger is the second tab of the floating details window: it
@@ -414,6 +401,8 @@
  * its row, and the pane column scrolls with the page — no inner scroll cap. */
 .lp-workspace-preview {
   min-width: 0;
+  max-height: 24rem;
+  overflow: auto;
   overflow-wrap: anywhere;
 }
 

@@ -72,6 +72,11 @@ test("Start Teaching Chat creates, links, stages and opens a native session", as
     selectRoadmapCard(fixture.root, "n-skill");
     await fixture.flush();
     assert.equal(inspector(fixture).dataset.nodeId, "n-skill");
+    const sectionTitles = [...inspector(fixture).querySelectorAll<HTMLElement>(".lp-section-title")]
+      .map((section) => section.textContent);
+    assert.ok(sectionTitles.indexOf("Child chats") > sectionTitles.indexOf("Light pre-reading"));
+    assert.ok(sectionTitles.indexOf("Child chats") < sectionTitles.indexOf("Canonical source"));
+    assert.ok(sectionTitles.indexOf("Child chats") < sectionTitles.indexOf("Interleaved prior nodes"));
 
     await button(fixture, "Start Teaching Chat").props.onClick();
     await fixture.flush();

@@ -30,7 +30,7 @@ import { buildNodePicker, DOCUMENT_LINK_REL, UPLOAD_ACCEPT_TYPES } from "./works
 export interface ArchitectPane {
   readonly element: HTMLElement;
   /** Open a fresh draft so the learner can choose a model before the first send. */
-  startNew(): void;
+  startNew(): boolean;
   /** Load one conversation snapshot; null when the read failed or the pane
    * went away first, so callers can react to the loaded status. */
   load(conversationId: string): Promise<PluginAgentSnapshot | null>;
@@ -170,11 +170,11 @@ export function createArchitectPane(
   };
 
   const sourcesPicker = filePicker(
-    "Upload PDF or text",
-    "Upload a PDF or UTF-8 text source",
+    "Use as Architect source…",
+    "Use a PDF or UTF-8 text file as an Architect source",
   );
   const workspacePicker = filePicker(
-    "Add to workspace",
+    "File in Workspace…",
     "Add a PDF or text document to the selected path's workspace",
     "Convert a PDF or text document and file it in the selected path's workspace, linked to a node",
   );
@@ -396,7 +396,7 @@ export function createArchitectPane(
   function updateComposer(): void {
     if (disposed || signal.aborted) return;
     modelHint.textContent = conversation
-      ? "All Architect conversations share one model. Choosing a different model in Create a Path switches it for every conversation's later messages."
+      ? "All Architect conversations share one model. Choosing a different model in New path switches it for every conversation's later messages."
       : model
         ? `New Architect conversation: ${model.provider}:${model.id}${thinking ? ` · ${thinking} thinking` : ""}.`
         : "Choose an Architect model below, or use the configured default (host strong slot or plugin override). The choice applies when you send your first message.";
@@ -565,12 +565,12 @@ export function createArchitectPane(
     updateComposer();
   }
 
-  function startNew(): void {
-    if (signal.aborted || disposed) return;
+  function startNew(): boolean {
+    if (signal.aborted || disposed) return false;
     if (busy()) {
       error = "Stop the current Architect run before starting a new path.";
       renderStatus();
-      return;
+      return false;
     }
     // Do not allocate a conversation until the learner has chosen the model.
     newDraft = true;
@@ -582,6 +582,7 @@ export function createArchitectPane(
     attachedSources = [];
     clearUploadStatus();
     setConversation(null);
+    return true;
   }
 
   async function create(): Promise<string | null> {

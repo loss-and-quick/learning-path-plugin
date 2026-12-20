@@ -175,6 +175,39 @@ async function openLedgerTab(fixture: ViewFixture): Promise<void> {
 const initialItem = (overrides = {}) =>
   makeItem({ links: [{ to: "n-skill", rel: "informs" }], ...overrides });
 
+test("header Notes & files opens the workspace without selecting a node", async () => {
+  const fixture = createViewFixture({
+    paths: [makePath()],
+    workspaceItems: [{ item: initialItem({ links: [] }), content: "body" }],
+  });
+  try {
+    await mounted(fixture);
+    const notes = button(fixture, "Notes & files")[0]!;
+    await notes.props.onClick();
+    await fixture.flush();
+    const pane = inspectorPane(fixture.root);
+    assert.equal(pane.hidden, false, "the header action opens the floating window");
+    assert.equal(inspector(fixture.root).getAttribute("data-node-id"), null, "no node is selected");
+    assert.equal(workspaceBody(fixture.root).hidden, false, "the Workspace tab is visible");
+    assert.equal(ledgerRows(fixture).length, 1, "the ledger is visible");
+
+    const close = button(fixture, "Close").find((record) => pane.contains(record.container));
+    assert.ok(close);
+    await close!.props.onClick();
+    await fixture.flush();
+    assert.equal(pane.hidden, true, "Close hides the workspace window");
+
+    selectRoadmapCard(fixture.root, "n-skill");
+    await fixture.flush();
+    assert.equal(pane.hidden, false, "selecting a node reopens the window");
+    assert.equal(workspaceBody(fixture.root).hidden, true, "node selection returns to details");
+    assert.equal(inspector(fixture.root).dataset.nodeId, "n-skill");
+  } finally {
+    clearPathHubTarget();
+    fixture.restore();
+  }
+});
+
 test("the window carries a details tab and a workspace tab; switching and closing behave", async () => {
   const path = makePath();
   const fixture = createViewFixture({

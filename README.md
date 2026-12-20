@@ -137,10 +137,11 @@ Knowledge Graph records.
    creates a native session, stages a tailored opening brief and opens it. Linked
    sessions get `learning_path_*` tools that read the brief and write progress,
    errors and advisory pivots. Unlinked sessions get no tools at all.
-4. **Keep your own material in the Workspace.** Select a node and use the
-   **Add Note** button in its Workspace section to file your own Markdown —
-   pasted from your editor and stored exactly as written, never reformatted.
-   Link or unlink a note to the node you are viewing; delete items you no longer
+4. **Keep your own material in the Workspace.** Use the Path Hub header's
+   **Notes & files** button to open the floating inspector on its **Workspace
+   ledger** tab, then use **Add Note** to file your own Markdown — pasted from
+   your editor and stored exactly as written, never reformatted. Select a node
+   when you want to link or unlink material to it; delete items you no longer
    want. A child session's brief lists the material linked to its node by kind
    and title only, and reads the full text through the bounded
    `learning_path_read_workspace_item` tool — so the brief stays small no matter

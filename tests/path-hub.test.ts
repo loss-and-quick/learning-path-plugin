@@ -108,14 +108,14 @@ test("Path Hub mounts every surface and disposes widgets, roadmap cards and list
     );
     assert.equal(fixture.all("mountStandardComposer").length, 1);
     assert.equal(fixture.all("mountMarkdown").length, 1, "the stored Architect turn is rendered as Markdown");
-    assert.ok(liveButtons(fixture).some((button) => button.props.label === "Create a Path"));
-    assert.ok(liveButtons(fixture).some((button) => button.props.label === "Refine Path"));
+    assert.ok(liveButtons(fixture).some((button) => button.props.label === "New path"));
+    assert.ok(liveButtons(fixture).some((button) => button.props.label === "Edit selected path"));
     const uploads = uploadControls(container);
-    assert.equal(uploads.sourcesLabel.textContent, "Upload PDF or text");
-    assert.equal(uploads.workspaceLabel.textContent, "Add to workspace");
+    assert.equal(uploads.sourcesLabel.textContent, "Use as Architect source…");
+    assert.equal(uploads.workspaceLabel.textContent, "File in Workspace…");
     assert.equal(
-      fixture.all("mountButton").filter((button) => button.props.label === "Upload PDF or text" ||
-        button.props.label === "Add to workspace").length,
+      fixture.all("mountButton").filter((button) => button.props.label === "Use as Architect source…" ||
+        button.props.label === "File in Workspace…").length,
       0,
       "the upload triggers are native labels, not host buttons",
     );
@@ -392,27 +392,27 @@ test("Architect chat sends, shows busy state and adopts notification snapshots a
     );
     assert.equal(fixture.find("mountStandardComposer").props.composer.value, "");
 
-    // Create a Path starts a fresh Architect conversation and opens the pane
+    // New path starts a fresh Architect conversation and opens the pane
     // without claiming refinement: the toggle label stays off.
-    const create = liveButtons(fixture).find((button) => button.props.label === "Create a Path")!;
+    const create = liveButtons(fixture).find((button) => button.props.label === "New path")!;
     await create.props.onClick();
     await fixture.flush();
     assert.equal(fixture.calls.filter((call) => call.name === "architect.create").length, 0,
       "opening the composer must leave time to select a model before creating a conversation");
     assert.equal(fixture.find("mountStandardComposer").props.model.disabled, false);
     assert.ok(
-      liveButtons(fixture).every((button) => button.props.label !== "Refine Path · on"),
-      "Create a Path leaves the Refine Path toggle off immediately, not only after the next repaint",
+      liveButtons(fixture).every((button) => button.props.label !== "Hide Architect"),
+      "New path leaves the Edit selected path toggle off immediately, not only after the next repaint",
     );
     fixture.emit("paths-changed", { id: path.id });
     await fixture.flush();
     assert.equal(fixture.find("mountStandardComposer").props.model.disabled, false,
       "a path refresh must not replace the new model-selection draft with the old chat");
     assert.equal(fixture.root.querySelector<HTMLElement>(".lp-architect-pane")!.hidden, false,
-      "Create a Path opens the Architect surface");
+      "New path opens the Architect surface");
     assert.ok(
-      liveButtons(fixture).every((button) => button.props.label !== "Refine Path · on"),
-      "a fresh new-path draft is creation, not refinement: the Refine Path toggle stays off",
+      liveButtons(fixture).every((button) => button.props.label !== "Hide Architect"),
+      "a fresh new-path draft is creation, not refinement: the Edit selected path toggle stays off",
     );
   } finally {
     fixture.restore();
@@ -432,7 +432,7 @@ test("a new path chooses its Architect model before the conversation is created"
     assert.equal(composer.props.thinking.value, undefined, "changing models clears incompatible thinking");
     await composer.props.model.onChange({ provider: "custom", id: "chosen-architect" });
     await composer.props.thinking.onChange("high");
-    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await liveButtons(fixture).find((button) => button.props.label === "New path")!.props.onClick();
     assert.deepEqual(composer.props.model.value, { provider: "custom", id: "chosen-architect" },
       "opening an already-empty draft does not discard a model choice");
     await composer.props.composer.onChange("Teach me geometry");
@@ -445,7 +445,7 @@ test("a new path chooses its Architect model before the conversation is created"
     assert.equal(composer.props.model.disabled, true, "the model is fixed for this conversation");
     await composer.props.composer.onStop();
     await fixture.flush();
-    const newPath = liveButtons(fixture).find((button) => button.props.label === "Create a Path")!;
+    const newPath = liveButtons(fixture).find((button) => button.props.label === "New path")!;
     await newPath.props.onClick();
     assert.equal(composer.props.model.disabled, false);
     assert.equal(composer.props.model.value, undefined);
@@ -481,7 +481,7 @@ test("background refreshes keep the conversation in view and select the path it 
   const fixture = createViewFixture({ paths: [makePath()], conversations: [snapshot("chat-architect")] });
   try {
     await mounted(fixture);
-    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await liveButtons(fixture).find((button) => button.props.label === "New path")!.props.onClick();
     const composer = fixture.find("mountStandardComposer");
     await composer.props.composer.onChange("Teach me shaders");
     await composer.props.composer.onSend();
@@ -510,21 +510,21 @@ test("background refreshes keep the conversation in view and select the path it 
   }
 });
 
-test("Refine Path over an unsent draft opens the selected path's conversation", async () => {
+test("Edit selected path over an unsent draft opens the selected path's conversation", async () => {
   const fixture = createViewFixture({ paths: [makePath()], conversations: [snapshot("chat-architect")] });
   try {
     await mounted(fixture);
-    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await liveButtons(fixture).find((button) => button.props.label === "New path")!.props.onClick();
     await fixture.flush();
     assert.equal(fixture.find("mountStandardComposer").props.model.disabled, false, "a new draft is open");
-    const refine = () => liveButtons(fixture).find((button) => String(button.props.label).startsWith("Refine Path"))!;
+    const refine = () => liveButtons(fixture).find((button) => button.props.label === "Edit selected path" || button.props.label === "Hide Architect")!;
     // One press refines: the selected path's conversation replaces the draft.
     await refine().props.onClick();
     await fixture.flush();
     assert.equal(fixture.find("mountStandardComposer").props.model.disabled, true,
       "the path's existing conversation replaced the draft");
     assert.equal(fixture.calls.filter((call) => call.name === "architect.create").length, 0);
-    assert.ok(liveButtons(fixture).some((button) => button.props.label === "Refine Path · on"),
+    assert.ok(liveButtons(fixture).some((button) => button.props.label === "Hide Architect"),
       "the pane now refines the selected path");
     // While refining the selected path, the toggle closes the pane again.
     await refine().props.onClick();
@@ -544,7 +544,7 @@ test("switching paths must not steal the pane from a running new-path conversati
   });
   try {
     await mounted(fixture);
-    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await liveButtons(fixture).find((button) => button.props.label === "New path")!.props.onClick();
     const composer = fixture.find("mountStandardComposer");
     await composer.props.composer.onChange("Teach me shaders");
     await composer.props.composer.onSend();
@@ -629,7 +629,7 @@ test("one activation restores the Architect conversation and visibility across r
       architectRestore: restore,
     });
     await fixture.flush();
-    const refine = liveButtons(fixture).find((button) => button.props.label === "Refine Path")!;
+    const refine = liveButtons(fixture).find((button) => button.props.label === "Edit selected path")!;
     await refine.props.onClick();
     await fixture.flush();
     assert.equal(restore.conversationId, "chat-architect");
@@ -671,10 +671,10 @@ test("a closed Architect pane stays closed across an activation remount", async 
       architectRestore: restore,
     });
     await fixture.flush();
-    const refine = liveButtons(fixture).find((button) => button.props.label === "Refine Path")!;
+    const refine = liveButtons(fixture).find((button) => button.props.label === "Edit selected path")!;
     await refine.props.onClick();
     await fixture.flush();
-    await liveButtons(fixture).find((button) => button.props.label === "Refine Path · on")!.props.onClick();
+    await liveButtons(fixture).find((button) => button.props.label === "Hide Architect")!.props.onClick();
     assert.equal(restore.architectOpen, false);
     firstController.abort();
     firstCleanup();
@@ -740,7 +740,7 @@ test("the selected path's running chat opens the pane on mount and stays closed 
     // Closing the pane is the learner's choice: later refreshes keep it closed
     // while the hidden conversation keeps refreshing through notifications.
     await liveButtons(fixture)
-      .find((button) => String(button.props.label).startsWith("Refine Path"))!
+      .find((button) => button.props.label === "Edit selected path" || button.props.label === "Hide Architect")!
       .props.onClick();
     await fixture.flush();
     assert.equal(pane.hidden, true);
@@ -875,12 +875,12 @@ test("uploads are scoped to the current draft/conversation and cleared when star
     assert.deepEqual(detachCall?.input, { id: "chat-architect", sourceId: "source-1" });
     assert.deepEqual(chipNames(), []);
 
-    // Upload again to existing conversation, then switch to Create a Path:
+    // Upload again to existing conversation, then switch to New path:
     // the fresh draft starts with no chips and no stale upload status.
     await upload("stay-with-old.md", "# Old path only");
     assert.deepEqual(chipNames(), ["stay-with-old.md"]);
 
-    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await liveButtons(fixture).find((button) => button.props.label === "New path")!.props.onClick();
     await fixture.flush();
     assert.deepEqual(chipNames(), [], "starting a new path clears prior conversation attachments");
     assert.equal(fixture.root.querySelector<HTMLElement>(".lp-upload-status")!.textContent, "");
@@ -910,7 +910,7 @@ test("uploads are scoped to the current draft/conversation and cleared when star
     // Stopping and starting another fresh draft sends no sourceIds at all.
     await composer.props.composer.onStop();
     await fixture.flush();
-    await liveButtons(fixture).find((button) => button.props.label === "Create a Path")!.props.onClick();
+    await liveButtons(fixture).find((button) => button.props.label === "New path")!.props.onClick();
     await fixture.flush();
     assert.deepEqual(chipNames(), []);
 
@@ -923,7 +923,7 @@ test("uploads are scoped to the current draft/conversation and cleared when star
     // Reopening the original path's conversation restores only its own source chip.
     await composer.props.composer.onStop();
     await fixture.flush();
-    const refine = liveButtons(fixture).find((button) => button.props.label.startsWith("Refine Path"))!;
+    const refine = liveButtons(fixture).find((button) => button.props.label.startsWith("Edit selected path"))!;
     await refine.props.onClick();
     await fixture.flush();
     assert.deepEqual(chipNames(), ["stay-with-old.md"]);
@@ -1096,7 +1096,7 @@ test("the detailed view floats: it never squeezes the roadmap, and Close deselec
   }
 });
 
-test("the floating details auto-hide their title bar on scroll and expand on demand", async () => {
+test("the floating details keep their title bar visible and expand on demand", async () => {
   const path = makePath();
   const fixture = createViewFixture({
     paths: [path],
@@ -1119,17 +1119,17 @@ test("the floating details auto-hide their title bar on scroll and expand on dem
     // Scrolling down past the threshold fades the bar out of the way…
     scroller.scrollTop = 100;
     fire(scroller, "scroll");
-    assert.ok(bar.classList.contains("lp-inspector-bar-hidden"), "scrolling down hides the bar");
+    assert.ok(!bar.classList.contains("lp-inspector-bar-hidden"), "scrolling down keeps the bar visible");
 
     // …and scrolling back up brings the title, Expand and Close back.
     scroller.scrollTop = 40;
     fire(scroller, "scroll");
-    assert.ok(!bar.classList.contains("lp-inspector-bar-hidden"), "scrolling up restores the bar");
+    assert.ok(!bar.classList.contains("lp-inspector-bar-hidden"), "scrolling up keeps the bar visible");
 
     // Switching nodes rewinds to the top with the bar in place.
     scroller.scrollTop = 100;
     fire(scroller, "scroll");
-    assert.ok(bar.classList.contains("lp-inspector-bar-hidden"));
+    assert.ok(!bar.classList.contains("lp-inspector-bar-hidden"));
     await selectRoadmapCard(fixture.root, "n-concept");
     assert.ok(!bar.classList.contains("lp-inspector-bar-hidden"), "a fresh node starts unscrolled");
 
@@ -1309,7 +1309,7 @@ test("the floating window stays below host chrome that is stuck over the scrolli
   }
 });
 
-test("an empty hub offers Create a Path and does not invent a roadmap or inspector node", async () => {
+test("an empty hub offers New path and does not invent a roadmap or inspector node", async () => {
   const fixture = createViewFixture();
   try {
     await mounted(fixture);
@@ -1321,7 +1321,7 @@ test("an empty hub offers Create a Path and does not invent a roadmap or inspect
       0,
       "no empty roadmap is drawn without a path",
     );
-    const create = liveButtons(fixture).find((button) => button.props.label === "Create a Path")!;
+    const create = liveButtons(fixture).find((button) => button.props.label === "New path")!;
     await create.props.onClick();
     await fixture.flush();
     assert.equal(fixture.conversations.size, 0, "opening a draft does not lock in the model yet");
@@ -1401,13 +1401,13 @@ test("Path Hub disables Export Path when there is no selected path", async () =>
   }
 });
 
-test("Add to workspace converts the document and files it linked grounds to the node in view", async () => {
+test("File in Workspace… converts the document and files it linked grounds to the node in view", async () => {
   const path = makePath();
   const fixture = createViewFixture({ paths: [path] });
   try {
     await mounted(fixture);
     const { workspaceLabel, workspaceInput } = uploadControls(fixture.root);
-    assert.equal(workspaceLabel.textContent, "Add to workspace",
+    assert.equal(workspaceLabel.textContent, "File in Workspace…",
       "the Architect surface carries the workspace upload affordance");
     assert.ok(/workspace/.test(workspaceLabel.title),
       "the filing affordance keeps its explanation");
@@ -1455,7 +1455,7 @@ test("Add to workspace converts the document and files it linked grounds to the 
   }
 });
 
-test("Add to workspace without a selected path declines in the status line", async () => {
+test("File in Workspace… without a selected path declines in the status line", async () => {
   const fixture = createViewFixture({});
   try {
     await mounted(fixture);

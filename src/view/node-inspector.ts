@@ -195,121 +195,7 @@ export function createNodeInspector(
     root.append(pivotContainer);
     pivotBanner.render(path, node);
 
-    const anchor = section("Canonical source");
-    anchor.append(
-      element(document, "p", "lp-source-anchor", formatSourceAnchor(node.sourceAnchor)),
-    );
-
-    const preReading = section("Light pre-reading");
-    const callout = element(document, "aside", "lp-callout lp-prereading");
-    callout.append(element(document, "strong", undefined, "Before the chat"));
-    callout.append(
-      element(
-        document,
-        "p",
-        undefined,
-        node.lightPreReading ??
-          "No pre-reading suggested. Skim the source anchor for five minutes if the vocabulary is new.",
-      ),
-    );
-    preReading.append(callout);
-
-    const interleaving = section("Interleaved prior nodes");
-    if (node.interleavesNodeIds.length === 0) {
-      interleaving.append(element(document, "p", "lp-muted", "None yet."));
-    } else {
-      const list = element(document, "ul", "lp-link-list");
-      for (const nodeId of node.interleavesNodeIds) {
-        const item = element(document, "li");
-        const prior = findNode(path, nodeId);
-        if (prior) {
-          button(item, prior.title, () => options.selectNode(nodeId), { variant: "link" });
-        } else {
-          item.append(element(document, "span", "lp-muted", `Missing node ${nodeId}`));
-        }
-        list.append(item);
-      }
-      interleaving.append(list);
-    }
-
-    const artifact = section("Generative artifact");
-    const effective = effectiveArtifact(path, node);
-    const label = element(document, "label", "lp-field");
-    label.append(element(document, "span", "lp-field-label", "Artifact"));
-    const select = element(document, "select", "lp-select");
-    select.setAttribute("aria-label", "Artifact type");
-    const inherited = element(
-      document,
-      "option",
-      undefined,
-      `Path default — ${artifactLabel(path.artifactDefault ?? recommendedArtifactsFor(node.type)[0] ?? "none")}`,
-    );
-    inherited.value = "";
-    select.append(inherited);
-    const chosenArtifact = node.artifactConfig ? effective : "";
-    for (const entry of ARTIFACT_CATALOG) {
-      const option = element(document, "option", undefined, entry.label);
-      option.value = entry.type;
-      if (entry.type === chosenArtifact) option.selected = true;
-      select.append(option);
-    }
-    if (chosenArtifact === "") inherited.selected = true;
-    select.addEventListener("change", () => {
-      if (signal.aborted || disposed) return;
-      const value = select.value === "" ? null : (select.value as ArtifactType);
-      void options.updateNode({ artifactType: value });
-    });
-    label.append(select);
-    artifact.append(label);
-    if (node.artifactConfig?.instructions) {
-      artifact.append(
-        element(
-          document,
-          "p",
-          "lp-artifact-instructions",
-          node.artifactConfig.instructions,
-        ),
-      );
-    }
-
-    const justification = artifactCatalogEntry(effective);
-    const card = element(document, "div", "lp-artifact-justification");
-    card.append(element(document, "h4", undefined, "Why the framework recommends this"));
-    card.append(element(document, "p", undefined, justification.justification));
-    card.append(
-      element(
-        document,
-        "p",
-        "lp-muted",
-        `Best suited for: ${recommendedArtifactsFor(node.type)
-          .map((type) => artifactLabel(type))
-          .join(", ")}.`,
-      ),
-    );
-    artifact.append(card);
-
-    const progression = section("Progression");
-    const progressionLabel = element(document, "label", "lp-field");
-    progressionLabel.append(element(document, "span", "lp-field-label", "Manual status"));
-    const progressionSelect = element(document, "select", "lp-select");
-    progressionSelect.setAttribute("aria-label", "Progression");
-    for (const state of PROGRESSION_STATES) {
-      const option = element(document, "option", undefined, PROGRESSION_LABELS[state]);
-      option.value = state;
-      if (state === node.progression) option.selected = true;
-      progressionSelect.append(option);
-    }
-    progressionSelect.addEventListener("change", () => {
-      if (signal.aborted || disposed) return;
-      void options.updateNode({ progression: progressionSelect.value as ProgressionState });
-    });
-    progressionLabel.append(progressionSelect);
-    progression.append(progressionLabel);
-
-    const errors = section("Error watchpoints");
-    errors.append(errorContainer);
-    errorLedger.render(path, node);
-
+    const renderChats = (): void => {
     const chats = section("Child chats");
     const chatActions = element(document, "div", "lp-chat-actions");
     button(chatActions, "Start Teaching Chat", () => {
@@ -406,6 +292,123 @@ export function createNodeInspector(
       }
       chats.append(list);
     }
+  };
+
+    const preReading = section("Light pre-reading");
+    const callout = element(document, "aside", "lp-callout lp-prereading");
+    callout.append(element(document, "strong", undefined, "Before the chat"));
+    callout.append(
+      element(
+        document,
+        "p",
+        undefined,
+        node.lightPreReading ??
+          "No pre-reading suggested. Skim the source anchor for five minutes if the vocabulary is new.",
+      ),
+    );
+    preReading.append(callout);
+    renderChats();
+
+    const anchor = section("Canonical source");
+    anchor.append(
+      element(document, "p", "lp-source-anchor", formatSourceAnchor(node.sourceAnchor)),
+    );
+
+    const interleaving = section("Interleaved prior nodes");
+    if (node.interleavesNodeIds.length === 0) {
+      interleaving.append(element(document, "p", "lp-muted", "None yet."));
+    } else {
+      const list = element(document, "ul", "lp-link-list");
+      for (const nodeId of node.interleavesNodeIds) {
+        const item = element(document, "li");
+        const prior = findNode(path, nodeId);
+        if (prior) {
+          button(item, prior.title, () => options.selectNode(nodeId), { variant: "link" });
+        } else {
+          item.append(element(document, "span", "lp-muted", `Missing node ${nodeId}`));
+        }
+        list.append(item);
+      }
+      interleaving.append(list);
+    }
+
+    const artifact = section("Generative artifact");
+    const effective = effectiveArtifact(path, node);
+    const label = element(document, "label", "lp-field");
+    label.append(element(document, "span", "lp-field-label", "Artifact"));
+    const select = element(document, "select", "lp-select");
+    select.setAttribute("aria-label", "Artifact type");
+    const inherited = element(
+      document,
+      "option",
+      undefined,
+      `Path default — ${artifactLabel(path.artifactDefault ?? recommendedArtifactsFor(node.type)[0] ?? "none")}`,
+    );
+    inherited.value = "";
+    select.append(inherited);
+    const chosenArtifact = node.artifactConfig ? effective : "";
+    for (const entry of ARTIFACT_CATALOG) {
+      const option = element(document, "option", undefined, entry.label);
+      option.value = entry.type;
+      if (entry.type === chosenArtifact) option.selected = true;
+      select.append(option);
+    }
+    if (chosenArtifact === "") inherited.selected = true;
+    select.addEventListener("change", () => {
+      if (signal.aborted || disposed) return;
+      const value = select.value === "" ? null : (select.value as ArtifactType);
+      void options.updateNode({ artifactType: value });
+    });
+    label.append(select);
+    artifact.append(label);
+    if (node.artifactConfig?.instructions) {
+      artifact.append(
+        element(
+          document,
+          "p",
+          "lp-artifact-instructions",
+          node.artifactConfig.instructions,
+        ),
+      );
+    }
+
+    const justification = artifactCatalogEntry(effective);
+    const card = element(document, "div", "lp-artifact-justification");
+    card.append(element(document, "h4", undefined, "Why the framework recommends this"));
+    card.append(element(document, "p", undefined, justification.justification));
+    card.append(
+      element(
+        document,
+        "p",
+        "lp-muted",
+        `Best suited for: ${recommendedArtifactsFor(node.type)
+          .map((type) => artifactLabel(type))
+          .join(", ")}.`,
+      ),
+    );
+    artifact.append(card);
+
+    const progression = section("Progression");
+    const progressionLabel = element(document, "label", "lp-field");
+    progressionLabel.append(element(document, "span", "lp-field-label", "Manual status"));
+    const progressionSelect = element(document, "select", "lp-select");
+    progressionSelect.setAttribute("aria-label", "Progression");
+    for (const state of PROGRESSION_STATES) {
+      const option = element(document, "option", undefined, PROGRESSION_LABELS[state]);
+      option.value = state;
+      if (state === node.progression) option.selected = true;
+      progressionSelect.append(option);
+    }
+    progressionSelect.addEventListener("change", () => {
+      if (signal.aborted || disposed) return;
+      void options.updateNode({ progression: progressionSelect.value as ProgressionState });
+    });
+    progressionLabel.append(progressionSelect);
+    progression.append(progressionLabel);
+
+    const errors = section("Error watchpoints");
+    errors.append(errorContainer);
+    errorLedger.render(path, node);
 
   };
 

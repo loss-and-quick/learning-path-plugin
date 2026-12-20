@@ -273,13 +273,14 @@ test("dialogs and menus defer Escape and focus to the host and close without sid
   menu.handle.dispose(); // host-owned Escape/outside-click close
   await flushAll(fixture);
   assert.equal(fixture.calls.length, callsBeforeMenuClose);
-  assert.deepEqual(keyboardListeners, [], "the plugin relies on the host for Escape ownership");
+  assert.deepEqual(keyboardListeners, ["keydown"], "Path Hub owns Escape only for its open inspector");
 
   const sourceFiles = fs
     .readdirSync(path.join(project, "src"), { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".ts"));
   for (const relative of sourceFiles) {
     const source = fs.readFileSync(path.join(project, "src", relative), "utf8");
+    if (relative === "view/path-hub.ts") continue;
     assert.doesNotMatch(
       source,
       /addEventListener\(\s*["']key(down|up|press)["']/,

@@ -8,6 +8,19 @@ progression, errors and advisory pivots back to the path.
 This is a LearnHarness Community plugin (`apiVersion: 1`, id `learning-path`,
 `minAppVersion 0.6.0`).
 
+> **Maintained fork.** This repository (`loss-and-quick/learning-path-plugin`)
+> continues [kerr-mwv/learning-path-plugin](https://github.com/kerr-mwv/learning-path-plugin),
+> whose `main` is v1.0.1. It is based on upstream `experimental` (blank
+> optional native-bridge parameters, review fixes) plus ports of upstream
+> PR #32 (per-conversation uploaded-source scoping) and PR #15 (create a path
+> from a finished Teaching chat), with fixes for the Architect paperclip
+> (#34), Architect pane loss on tab switch (#35), teaching-session access to
+> uploaded sources (#29), and a companion attachment-package import (#24).
+> Host API gaps found along the way are filed in
+> [amosblomqvist/learnharness](https://github.com/amosblomqvist/learnharness)
+> (#1620 file-picker API, #1621 button `hidden` prop, #1622 published SDK
+> types, #1623 session attachment bridge).
+
 ## The framework
 
 Most self-directed study fails in one of two ways: unstructured wandering

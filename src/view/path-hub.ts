@@ -180,12 +180,6 @@ export function mountPathHub(
   header.append(titleBlock);
 
   const headerActions = element(document, "div", "lp-header-actions");
-  const pathLabel = element(document, "label", "lp-path-field");
-  pathLabel.append(element(document, "span", "lp-field-label", "Learning path"));
-  const pathSelect = element(document, "select", "lp-select lp-path-select");
-  pathSelect.setAttribute("aria-label", "Learning path");
-  pathLabel.append(pathSelect);
-  headerActions.append(pathLabel);
 
   const createHost = element(document, "span", "lp-button-host");
   const refineHost = element(document, "span", "lp-button-host");
@@ -885,16 +879,6 @@ export function mountPathHub(
   function renderHeader(): void {
     if (disposed || signal.aborted) return;
     observePane();
-    pathSelect.replaceChildren();
-    for (const summaryItem of summaries) {
-      const option = element(document, "option", undefined, summaryItem.title);
-      option.value = summaryItem.id;
-      if (summaryItem.id === state.selectedPathId) option.selected = true;
-      pathSelect.append(option);
-    }
-    pathSelect.disabled = summaries.length === 0;
-    pathLabel.hidden = summaries.length <= 1;
-
     goal.textContent = path?.goal ?? "Create a path, then follow its modules, nodes and child chats.";
 
     if (path) {
@@ -1596,11 +1580,6 @@ export function mountPathHub(
     { signal },
   );
   handles.push(inspectorCloseButton);
-
-  pathSelect.addEventListener("change", () => {
-    if (signal.aborted || disposed) return;
-    void selectPath(pathSelect.value);
-  });
 
   const offNotification = ctx.onNotification((event) => {
     if (signal.aborted || disposed) return;

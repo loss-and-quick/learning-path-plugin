@@ -13,7 +13,7 @@ import { effectiveArtifact } from "../src/view/node-inspector.ts";
 import { ARTIFACT_CATALOG } from "../src/domain.ts";
 import type { LearningPath } from "../src/domain.ts";
 import { makePath } from "./fixtures.ts";
-import { createViewFixture, fire, makeConversation, roadmapCard, selectRoadmapCard, setSelect } from "./view-host.ts";
+import { createViewFixture, fire, makeConversation, roadmapCard, selectOverviewCard, selectRoadmapCard, setSelect } from "./view-host.ts";
 import type { MountRecord, ViewFixture } from "./view-host.ts";
 
 function assistant(text: string): PluginAgentSnapshot["messages"][number] {
@@ -367,8 +367,7 @@ test("a delayed node edit does not repaint a different path", async () => {
     selectRoadmapCard(fixture.root, "n-concept");
     const progression = fixture.root.querySelector<HTMLSelectElement>('select[aria-label="Progression"]')!;
     setSelect(progression, "consolidated");
-    const pathSelect = fixture.root.querySelector<HTMLSelectElement>('select[aria-label="Learning path"]')!;
-    setSelect(pathSelect, second.id);
+    selectOverviewCard(fixture.root, second.id);
     await fixture.flush();
     const goal = fixture.root.querySelector(".lp-goal")!;
     assert.equal(goal.textContent, second.goal);
@@ -567,7 +566,11 @@ test("background refreshes keep the conversation in view and select the path it 
     fixture.emit("paths-changed", { id: shaders.id, created: true });
     await fixture.flush();
     assert.equal(loads(), before);
-    assert.equal(fixture.root.querySelector<HTMLSelectElement>("select")?.value, "path-shaders");
+    assert.equal(
+      fixture.root.querySelector<HTMLElement>(".lp-path-card-selected")?.dataset.pathId,
+      "path-shaders",
+      "the overview marks the created path as selected",
+    );
   } finally {
     fixture.restore();
   }
@@ -617,7 +620,7 @@ test("switching paths must not steal the pane from a running new-path conversati
       (call.input as { id: string }).id === "chat-geometry").length;
 
     // The learner browses to another path while the new-path run is working.
-    setSelect(fixture.root.querySelector<HTMLSelectElement>(".lp-path-select")!, "path-geometry");
+    selectOverviewCard(fixture.root, "path-geometry");
     await fixture.flush();
     assert.equal(geometryLoads(), 0,
       "selecting another path must not load its conversation over the run in progress");

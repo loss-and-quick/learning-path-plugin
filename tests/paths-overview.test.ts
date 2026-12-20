@@ -126,12 +126,16 @@ test("the overview renders one honest-inventory card per path and none when empt
   }
 });
 
-test("one path hides the overview and redundant header selector", async () => {
+test("one path hides the overview and keeps its management action", async () => {
   const fixture = createViewFixture({ paths: [makePath()] });
   try {
     await mounted(fixture);
     assert.equal(fixture.root.querySelector<HTMLElement>(".lp-overview-pane")?.hidden, true);
-    assert.equal(fixture.root.querySelector<HTMLElement>(".lp-path-field")?.hidden, true);
+    assert.equal(
+      fixture.root.querySelector(".lp-path-select"),
+      null,
+      "the overview is the one path switcher; the header select is gone",
+    );
     const manage = fixture.all("mountButton").find((entry) => entry.props.label === "Manage path");
     assert.ok(manage, "one path keeps its management action reachable");
     assert.equal(manage?.container.style.display, "", "the Manage path host is visible for one path");
@@ -158,7 +162,7 @@ test("an empty hub keeps a single empty state and hides the overview", async () 
   }
 });
 
-test("a card click selects that path, like the header select", async () => {
+test("a card click selects that path", async () => {
   const fixture = createViewFixture({
     paths: [makePath(), makeTaggedPath("path-two", [])],
     conversations: [snapshot("chat-architect")],
@@ -173,9 +177,6 @@ test("a card click selects that path, like the header select", async () => {
       fixture.calls.filter((call) => call.name === "paths.get").at(-1)?.input,
       { id: "path-two" },
     );
-    const select = fixture.root.querySelector<HTMLSelectElement>(".lp-path-select")!;
-    const chosen = [...select.options].find((option) => option.selected);
-    assert.equal(chosen?.value, "path-two");
     assert.match(fixture.root.querySelector<HTMLElement>(".lp-goal")!.textContent ?? "", /Goal for path-two/);
     assert.ok(before >= 1, "the overview never bypasses the authoritative refetch");
     const selected = overviewCards(fixture.root).find((card) => card.classList.contains("lp-path-card-selected"));

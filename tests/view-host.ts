@@ -1148,6 +1148,14 @@ export function selectRoadmapCard(root: HTMLElement, nodeId: string): HTMLElemen
   return card;
 }
 
+/** Click a path card in the overview, the hub's one path switcher. */
+export function selectOverviewCard(root: HTMLElement, pathId: string): HTMLElement {
+  const card = root.querySelector<HTMLElement>(`.lp-path-card[data-path-id="${pathId}"]`);
+  assert.ok(card, `Missing overview card ${pathId}`);
+  fire(card, "click");
+  return card;
+}
+
 export function setSelect(select: HTMLSelectElement, value: string): void {
   // linkedom exposes select.value as a getter only; select the option instead.
   const option = select.querySelector<HTMLOptionElement>(`option[value="${value}"]`);

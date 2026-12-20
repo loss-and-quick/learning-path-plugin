@@ -115,9 +115,11 @@
 
 /* Layout ------------------------------------------------------------------ */
 
+/* Two equal columns: the roadmap and the Architect conversation both live in
+ * half the hub, and the floating inspector overlays exactly the right half. */
 .lp-hub-body {
   display: grid;
-  grid-template-columns: minmax(24rem, 1.2fr) minmax(20rem, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
   min-width: 0;

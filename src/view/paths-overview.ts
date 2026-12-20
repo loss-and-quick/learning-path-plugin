@@ -69,6 +69,7 @@ interface DeleteResult {
 
 export interface PathsOverview {
   render(summaries: readonly PathSummary[], selectedPathId: string | null): void;
+  editPath(pathId: string): void;
   dispose(): void;
 }
 
@@ -937,6 +938,10 @@ export function createPathsOverview(
 
   return {
     render,
+    editPath(pathId) {
+      const summary = latestSummaries.find((candidate) => candidate.id === pathId);
+      if (summary) openTagsDialog(summary);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

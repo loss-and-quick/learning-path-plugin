@@ -191,8 +191,9 @@ export function mountPathHub(
   const createHost = element(document, "span", "lp-button-host");
   const refineHost = element(document, "span", "lp-button-host");
   const workspaceHost = element(document, "span", "lp-button-host");
+  const managePathHost = element(document, "span", "lp-button-host");
   const exportHost = element(document, "span", "lp-button-host");
-  headerActions.append(createHost, refineHost, workspaceHost, exportHost);
+  headerActions.append(createHost, refineHost, workspaceHost, managePathHost, exportHost);
   const summary = element(document, "p", "lp-progress-summary");
   summary.setAttribute("aria-live", "polite");
   headerActions.append(summary);
@@ -433,7 +434,10 @@ export function mountPathHub(
   function selectNode(nodeId: string | null): void {
     if (disposed || signal.aborted) return;
     selectedNodeId = nodeId;
-    if (nodeId !== null) workspaceWindowOpen = false;
+    if (nodeId !== null) {
+      workspaceWindowOpen = false;
+      inspectorTab = "details";
+    }
     // Closing the detailed view is an explicit learner choice: background
     // refreshes must not silently reselect a node and reopen the window.
     nodeDeselected = nodeId === null;
@@ -800,8 +804,9 @@ export function mountPathHub(
     inspectorContainer.hidden = !visible;
     // A different node is fresh content: rewind to the top. Background refreshes
     // of the same node keep the learner's scroll position.
-    if (node?.id !== lastInspectorNodeId) {
-      lastInspectorNodeId = node?.id ?? null;
+    const nodeId = node?.id ?? null;
+    if (nodeId !== lastInspectorNodeId) {
+      lastInspectorNodeId = nodeId;
       inspectorScroll.scrollTop = 0;
     }
     if (visible) {
@@ -869,10 +874,13 @@ export function mountPathHub(
     createButton.update({ disabled: false });
     // The toggle reads "on" only while the pane shows the selected path's own
     // conversation — never while it is open on a fresh new-path draft.
-    const refineOn = architectOpen && path?.architectChatId === pane.conversationId();
+    const refineOn = Boolean(
+      architectOpen && path?.architectChatId && path.architectChatId === pane.conversationId(),
+    );
     refineButton.update({
       label: refineOn ? "Hide Architect" : "Edit selected path",
       variant: refineOn ? "secondary" : "outline",
+      disabled: path?.architectChatId == null,
     });
     workspaceButton.update({ disabled: path === null });
     exportButton.update({ disabled: path === null });
@@ -890,6 +898,7 @@ export function mountPathHub(
     // single empty state (the path pane's) instead of two identical messages.
     overviewContainer.hidden = summaries.length <= 1;
     overview.render(summaries, selectedPathId);
+    managePathButton.update({ disabled: path === null, hidden: summaries.length !== 1 });
     renderPathView();
     renderInspector();
   }
@@ -1096,6 +1105,8 @@ export function mountPathHub(
     selectedPathId = pathId;
     selectedNodeId = null;
     nodeDeselected = false;
+    workspaceWindowOpen = false;
+    inspectorTab = "details";
     // A new path is a new window: it opens on the details tab, and the new
     // path's ledger is one tab click away.
     inspectorTab = "details";
@@ -1431,6 +1442,22 @@ export function mountPathHub(
   );
   handles.push(workspaceButton);
 
+  const managePathButton = ctx.ui.mountButton(
+    managePathHost,
+    {
+      label: "Manage path",
+      variant: "outline",
+      size: "sm",
+      hidden: true,
+      onClick: () => {
+        if (signal.aborted || disposed || !selectedPathId) return;
+        overview.editPath(selectedPathId);
+      },
+    },
+    { signal },
+  );
+  handles.push(managePathButton);
+
   const exportButton = ctx.ui.mountButton(
     exportHost,
     {
@@ -1532,6 +1559,8 @@ export function mountPathHub(
     if (signal.aborted || disposed) return;
     consumePathHubTarget();
     nodeDeselected = false;
+    workspaceWindowOpen = false;
+    inspectorTab = "details";
     if (path?.id === target.pathId) {
       selectedPathId = target.pathId;
       selectedNodeId = target.nodeId;

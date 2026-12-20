@@ -58,6 +58,10 @@
   min-width: 13rem;
 }
 
+.lp-path-field[hidden] {
+  display: none;
+}
+
 .lp-field {
   display: flex;
   flex-direction: column;

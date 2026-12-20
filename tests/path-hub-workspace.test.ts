@@ -31,7 +31,7 @@ function fakeHost(): NativeSessionHost {
       return true;
     },
     clearOpeningPrompt() {},
-  } as unknown as NativeSessionHost;
+  };
 }
 
 async function mounted(fixture: ViewFixture): Promise<HTMLElement> {

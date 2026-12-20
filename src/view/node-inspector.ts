@@ -9,7 +9,7 @@
  * backend. Every widget is bound to the per-mount signal and disposed on each
  * render or unmount.
  */
-import type { PluginFrontendContext, PluginWidgetHandle } from "learnharness-plugin-api";
+import type { PluginFrontendContext } from "learnharness-plugin-api";
 import {
   ARTIFACT_CATALOG,
   PROGRESSION_STATES,
@@ -17,6 +17,7 @@ import {
   formatSourceAnchor,
   recommendedArtifactsFor,
 } from "../domain.ts";
+import type { DisposableHandle } from "../session-types.ts";
 import type {
   ArtifactType,
   LearningPath,
@@ -118,7 +119,7 @@ export function createNodeInspector(
     update: options.updateError,
     selectNode: options.selectNode,
   });
-  let handles: PluginWidgetHandle<unknown>[] = [];
+  let handles: DisposableHandle[] = [];
   let disposed = false;
 
   const clear = (): void => {

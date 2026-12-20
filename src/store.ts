@@ -27,6 +27,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { JsonRecord } from "./domain.ts";
 import {
   DomainValidationError,
   MAX_WORKSPACE_ITEMS,
@@ -146,11 +147,11 @@ interface ArchitectFile {
   readonly model: ArchitectModelConfig;
 }
 
-function asRecord(value: unknown, filename: string): Record<string, unknown> {
+function asRecord(value: unknown, filename: string): JsonRecord {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new StoreError("corrupt", `Learning Path data at ${filename} is corrupt: expected a JSON object. No data was changed.`);
   }
-  return value as Record<string, unknown>;
+  return value as JsonRecord;
 }
 
 function readJsonFile(filename: string): unknown | undefined {
@@ -337,7 +338,7 @@ function parseConversationSources(
     );
   }
   const result: Record<string, string[]> = {};
-  for (const [conversationId, entries] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [conversationId, entries] of Object.entries(asRecord(raw, filename))) {
     if (
       conversationId.trim().length === 0 ||
       conversationId !== conversationId.trim() ||

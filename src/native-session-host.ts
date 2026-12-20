@@ -28,9 +28,11 @@ export interface NativeSessionHost {
   clearOpeningPrompt(chatId: string): void;
 }
 
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
 export interface BrowserSessionHostOptions {
   readonly fetch?: typeof fetch;
-  readonly storage?: Storage;
+  readonly storage?: StorageLike | null;
 }
 
 const CHAT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;

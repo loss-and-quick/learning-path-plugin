@@ -28,7 +28,7 @@ import {
   artifactCatalogEntry,
   formatSourceAnchor,
 } from "./domain.ts";
-import type { ChildSessionKind, LearningPath, PathNode, WorkspaceItem } from "./domain.ts";
+import type { ChildSessionKind, JsonRecord, LearningPath, PathNode, WorkspaceItem } from "./domain.ts";
 import { GRAPH_AGENT_RULES, readGraphPropositions, searchGraph } from "./graph-context.ts";
 import { GRAPH_SEARCH_TOOL_NAME } from "./tool-names.ts";
 import {
@@ -83,8 +83,6 @@ export interface NativeBridgeOptions {
     detail: { readonly nodeId: string; readonly chatId: string; readonly change: string },
   ) => void;
 }
-
-type JsonRecord = Record<string, unknown>;
 
 const objectSchema = (
   properties: JsonRecord,
@@ -282,7 +280,7 @@ function progressTool(
 ): AgentTool {
   return {
     name: "learning_path_update_progress",
-    prepareArguments: (args) => prepareOptionalText(args, "artifactNote", 2000) as never,
+    prepareArguments: (args) => prepareOptionalText(args, "artifactNote", 2000),
     label: "Update node progress",
     description:
       "Record the learner's progression on this session's node: in_progress or consolidated. " +
@@ -359,7 +357,7 @@ function logErrorTool(
 ): AgentTool {
   return {
     name: "learning_path_log_error",
-    prepareArguments: (args) => prepareOptionalText(args, "upstreamNodeId", 128) as never,
+    prepareArguments: (args) => prepareOptionalText(args, "upstreamNodeId", 128),
     label: "Log a cognitive error",
     description:
       "Record one diagnosed cognitive error in this node's Error Ledger by root-cause category. " +
@@ -688,7 +686,7 @@ function saveArtifactTool(
 ): AgentTool {
   return {
     name: "learning_path_save_artifact",
-    prepareArguments: (args) => prepareOptionalText(args, "title", MAX_WORKSPACE_ITEM_TITLE_LENGTH) as never,
+    prepareArguments: (args) => prepareOptionalText(args, "title", MAX_WORKSPACE_ITEM_TITLE_LENGTH),
     label: "Save the produced artifact",
     description:
       "Save this session's produced generative artifact (the full text, Markdown verbatim) as a session_artifact " +

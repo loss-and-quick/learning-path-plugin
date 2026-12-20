@@ -18,7 +18,7 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import type { ChatPathPreview } from "./session-types.ts";
+import type { ChatPathPreview, PathSummary } from "./session-types.ts";
 import { CHAT_PATH_ARCHITECT_ID, reviewableChatPath } from "./chat-to-path.ts";
 import type {
   ModelCatalogResponse,
@@ -89,7 +89,7 @@ import {
   EVENT_SOURCES_CHANGED,
   EVENT_WORKSPACE_CHANGED,
 } from "./topics.ts";
-import type { ArchitectProgress } from "./topics.ts";
+import type { ArchitectProgress, NotificationPayloads } from "./topics.ts";
 
 /** Live notification topics; consumers refetch authoritative state on receipt. */
 export {
@@ -124,26 +124,7 @@ function readSourceIds(raw: unknown): string[] {
 /** Bounded in-memory dedupe for a retried create within one activation. */
 const MAX_CREATE_REQUESTS = 50;
 
-interface PathSummary {
-  readonly id: string;
-  readonly title: string;
-  readonly goal: string;
-  readonly updatedAt: string;
-  readonly moduleCount: number;
-  readonly nodeCount: number;
-  readonly sourceMode: LearningPath["sourceSpine"]["mode"];
-  /** Spine titles for the overview card; canonical references or uploads. */
-  readonly sourceTitles: readonly string[];
-  /** Ungated node-state inventory: honest counts, never a completion target. */
-  readonly nodeStates: Readonly<Record<PathNode["progression"], number>>;
-  readonly pendingPivotCount: number;
-  readonly unresolvedErrorCount: number;
-  /** Learner-owned grouping tags; absent on old paths reads as none. */
-  readonly tags: readonly string[];
-  /** The path's one folder home, or null when unfiled. */
-  readonly folder: string | null;
-  readonly architectChatId?: string | null;
-}
+export type { PathSummary } from "./session-types.ts";
 
 function object(value: unknown, operation: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -432,7 +413,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
   let architectRunReservation: string | null = null;
   let disposed = false;
 
-  const emit = (topic: string, data: unknown): void => {
+  const emit = <Topic extends keyof NotificationPayloads>(topic: Topic, data: NotificationPayloads[Topic]): void => {
     if (ctx.signal.aborted || disposed) return;
     ctx.events.emit(topic, data);
   };
@@ -1163,7 +1144,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const pathId = readText(value.pathId, "pathId", { max: 128 });
     if (!store.path(pathId)) throw new Error(`Unknown path: ${pathId}`);
     const itemId = readText(value.itemId, "itemId", { max: 128 });
-    const changes: Record<string, unknown> = {};
+    const changes: { title?: string; caption?: string | null; links?: WorkspaceItem["links"] } = {};
     if (value.title !== undefined) {
       changes.title = readText(value.title, "title", {
         max: MAX_WORKSPACE_ITEM_TITLE_LENGTH,

@@ -3,7 +3,11 @@
  * Types only: every value here crosses the JSON `ctx.call` bridge from the
  * backend, which validates it and owns the authoritative path record.
  */
-import type { ChildSessionKind, ChildSessionLink, LearningPath } from "./domain.ts";
+import type { ChildSessionKind, ChildSessionLink, LearningPath, ProgressionState } from "./domain.ts";
+
+export interface DisposableHandle {
+  dispose(): void;
+}
 
 export interface LinkedParent {
   readonly chatId: string;
@@ -62,6 +66,24 @@ export interface SessionLinkResult {
 export interface SessionParentResult {
   readonly link: LinkedParent | null;
   readonly exists: boolean;
+}
+
+/** The backend's compact paths.list projection used by the Path Hub cards. */
+export interface PathSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly updatedAt: string;
+  readonly moduleCount: number;
+  readonly nodeCount: number;
+  readonly sourceMode: LearningPath["sourceSpine"]["mode"];
+  readonly sourceTitles: readonly string[];
+  readonly nodeStates: Readonly<Record<ProgressionState, number>>;
+  readonly pendingPivotCount: number;
+  readonly unresolvedErrorCount: number;
+  readonly tags: readonly string[];
+  readonly folder: string | null;
+  readonly architectChatId?: string | null;
 }
 
 /** Only the reviewed background and the opaque revision leave the saved chat. */

@@ -22,13 +22,14 @@
  * or completion percentages. The Architect has no tool that writes tags or
  * folders, so how a path is filed never drifts from what it teaches.
  */
-import type { PluginFrontendContext, PluginWidgetHandle } from "learnharness-plugin-api";
+import type { PluginDialogProps, PluginFrontendContext, PluginWidgetHandle } from "learnharness-plugin-api";
 import {
   MAX_PATH_FOLDER_SEGMENTS,
   MAX_PATH_FOLDER_SEGMENT_LENGTH,
   MAX_PATH_TAGS,
   MAX_PATH_TAG_LENGTH,
 } from "../domain.ts";
+import type { DisposableHandle } from "../session-types.ts";
 import type { PathSummary } from "./path-hub.ts";
 
 /** Trusted SVG markup for the card's icon-only host buttons (24×24
@@ -306,7 +307,7 @@ export function createPathsOverview(
   root.setAttribute("aria-label", "Paths overview");
   container.append(root);
 
-  let cardHandles: PluginWidgetHandle<unknown>[] = [];
+  let cardHandles: DisposableHandle[] = [];
   let disposed = false;
   let filterTag: string | null = null;
   let searchQuery = "";
@@ -380,7 +381,7 @@ export function createPathsOverview(
    * failure stays in the dialog, and a success hands the refetch to the hub. */
   function openDeleteDialog(summary: PathSummary): void {
     if (disposed || signal.aborted) return;
-    let dialog: PluginWidgetHandle<never> | null = null;
+    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
     const close = (): void => {
       const current = dialog;
       dialog = null;
@@ -462,14 +463,14 @@ export function createPathsOverview(
         },
       },
       { signal },
-    ) as PluginWidgetHandle<never>;
+    );
   }
 
   /** Tags are learner filing. The dialog is the only writer, and it saves
    * through `paths.updateMeta`, never through the Architect conversation. */
   function openTagsDialog(summary: PathSummary): void {
     if (disposed || signal.aborted) return;
-    let dialog: PluginWidgetHandle<never> | null = null;
+    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
     const close = (): void => {
       const current = dialog;
       dialog = null;
@@ -520,7 +521,7 @@ export function createPathsOverview(
           dialogRoot.append(actions);
           contentContainer.append(dialogRoot);
 
-          const dialogHandles: PluginWidgetHandle<unknown>[] = [];
+          const dialogHandles: DisposableHandle[] = [];
           let saving = false;
 
           const saveTags = async (): Promise<void> => {
@@ -545,7 +546,7 @@ export function createPathsOverview(
               if ((parsedFolder.folder ?? "") !== (summary.folder ?? "")) {
                 update.folder = parsedFolder.folder;
               }
-              await ctx.call("paths.updateMeta", update);
+              await ctx.call<{ path: import("../domain.ts").LearningPath }>("paths.updateMeta", update);
               if (contentSignal.aborted || signal.aborted) return;
               status.textContent = "Filing saved.";
               options.tagsChanged();

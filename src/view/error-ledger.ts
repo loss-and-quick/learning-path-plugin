@@ -9,8 +9,9 @@
  * refetch, and every write is reported to the caller (the Path Hub forwards it to
  * the backend). Widget handles belong to the per-mount signal.
  */
-import type { PluginFrontendContext, PluginWidgetHandle } from "learnharness-plugin-api";
+import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ERROR_CATEGORIES } from "../domain.ts";
+import type { DisposableHandle } from "../session-types.ts";
 import type { ErrorCategory, ErrorEntry, LearningPath, PathNode } from "../domain.ts";
 import { collectErrorWatchpoints } from "../framework.ts";
 import type { ErrorWatchpoint } from "../framework.ts";
@@ -66,7 +67,7 @@ export function createErrorLedger(
   root.setAttribute("aria-label", "Error ledger");
   container.append(root);
 
-  let handles: PluginWidgetHandle<unknown>[] = [];
+  let handles: DisposableHandle[] = [];
   let disposed = false;
 
   const clear = (): void => {

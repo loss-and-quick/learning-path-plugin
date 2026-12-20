@@ -37,6 +37,7 @@ import type {
   ThinkingLevelName,
 } from "./domain.ts";
 import { EVENT_PATHS_CHANGED, EVENT_SETTINGS_CHANGED } from "./topics.ts";
+import type { DisposableHandle } from "./session-types.ts";
 import { triggerBrowserDownload } from "./export.ts";
 import type { ExportedLearningPath, ExportFormat } from "./export.ts";
 import { NODE_TYPE_LABELS, artifactLabel } from "./view/labels.ts";
@@ -210,8 +211,8 @@ export function mountSettingsPage(
   let companionRows: PluginWidgetHandle<PluginSettingsSchema> | null = null;
   let mapRows: PluginWidgetHandle<PluginSettingsSchema> | null = null;
   let experimentalSettingsSaving = false;
-  let architectHandles: PluginWidgetHandle<unknown>[] = [];
-  let pathHandles: PluginWidgetHandle<unknown>[] = [];
+  let architectHandles: DisposableHandle[] = [];
+  let pathHandles: DisposableHandle[] = [];
   const dialogs: PluginWidgetHandle<PluginDialogProps>[] = [];
   let loadToken = 0;
   let disposed = false;

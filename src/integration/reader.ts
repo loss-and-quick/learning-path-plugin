@@ -15,6 +15,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import type { JsonRecord } from "../domain.ts";
 import {
   DomainValidationError,
   defaultArtifactFor,
@@ -114,11 +115,11 @@ function readSchemaVersion(record: Record<string, unknown>, filename: string): n
   return version as number;
 }
 
-function asRecord(value: unknown, filename: string): Record<string, unknown> {
+function asRecord(value: unknown, filename: string): JsonRecord {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new IntegrationError("corruptRecord", `Corrupt store document at ${filename}: expected a JSON object.`);
   }
-  return value as Record<string, unknown>;
+  return value as JsonRecord;
 }
 
 /** Load and validate one path record; null when the file does not exist. */

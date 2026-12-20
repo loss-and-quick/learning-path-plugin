@@ -7,6 +7,9 @@
  * store never persists arbitrary JSON.
  */
 
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+export type JsonRecord = Record<string, unknown>;
+
 export const NODE_TYPES = ["holistic", "concept", "contrast", "skill", "checkpoint", "bridge"] as const;
 export type NodeType = (typeof NODE_TYPES)[number];
 
@@ -336,11 +339,11 @@ function fail(path: string, message: string): never {
   throw new DomainValidationError([{ path, message }]);
 }
 
-function readObject(value: unknown, path: string): Record<string, unknown> {
+function readObject(value: unknown, path: string): JsonRecord {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     fail(path, "must be an object");
   }
-  return value as Record<string, unknown>;
+  return value as JsonRecord;
 }
 
 function readString(

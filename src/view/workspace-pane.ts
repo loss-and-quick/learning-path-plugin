@@ -50,6 +50,7 @@
  * signal.
  */
 import type {
+  PluginDialogProps,
   PluginFrontendContext,
   PluginTreeContent,
   PluginTreeProps,
@@ -65,6 +66,7 @@ import type {
   WorkspaceItemLink,
   WorkspaceManifest,
 } from "../domain.ts";
+import type { DisposableHandle } from "../session-types.ts";
 import { MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES, parseCompanionAttachmentPackage, WORKSPACE_ITEM_KINDS } from "../domain.ts";
 import { findNode } from "../session-links.ts";
 
@@ -237,9 +239,9 @@ export function createWorkspacePane(
   const document = container.ownerDocument;
   let disposed = false;
   let companionAttachmentImportEnabled = options.companionAttachmentImportEnabled === true;
-  let handles: PluginWidgetHandle<unknown>[] = [];
+  let handles: DisposableHandle[] = [];
   /** Dialog handles live outside `container`, so they are tracked separately. */
-  let dialogHandles: PluginWidgetHandle<unknown>[] = [];
+  let dialogHandles: DisposableHandle[] = [];
 
   /** Preview state survives refetch-re-renders, so an expanded row stays
    * expanded with its already-fetched content instead of re-reading on every
@@ -309,7 +311,7 @@ export function createWorkspacePane(
    * inspected node. An empty picker saves an unlinked note. */
   function openAddNoteDialog(path: LearningPath, node: PathNode | null): void {
     if (signal.aborted || disposed) return;
-    let dialog: PluginWidgetHandle<never> | null = null;
+    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
     const close = (): void => {
       const current = dialog;
       dialog = null;
@@ -404,7 +406,7 @@ export function createWorkspacePane(
         },
       },
       { signal },
-    ) as PluginWidgetHandle<never>;
+    );
     dialogHandles.push(dialog);
   }
 
@@ -412,7 +414,7 @@ export function createWorkspacePane(
    * are filed rel `informs`; relations already on the item keep their rel. */
   function openLinksDialog(path: LearningPath, item: WorkspaceItem): void {
     if (signal.aborted || disposed) return;
-    let dialog: PluginWidgetHandle<never> | null = null;
+    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
     const close = (): void => {
       const current = dialog;
       dialog = null;
@@ -487,7 +489,7 @@ export function createWorkspacePane(
         },
       },
       { signal },
-    ) as PluginWidgetHandle<never>;
+    );
     dialogHandles.push(dialog);
   }
 
@@ -500,7 +502,7 @@ export function createWorkspacePane(
    * Resolves when the dialog closes (saved, cancelled or disposed). */
   function openAddSourceDialog(file: File): Promise<void> {
     if (signal.aborted || disposed) return Promise.resolve();
-    let dialog: PluginWidgetHandle<never> | null = null;
+    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
     const close = (): void => {
       const current = dialog;
       dialog = null;
@@ -508,95 +510,95 @@ export function createWorkspacePane(
     };
     return new Promise<void>((resolve) => {
       dialog = ctx.ui.openDialog(
-      {
-        title: `File “${file.name}” in Workspace`,
-        content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
-          const dialogDocument = content.ownerDocument;
-          const root = element(dialogDocument, "div", "lp-workspace-source-dialog");
-          root.append(
-            element(
+        {
+          title: `File “${file.name}” in Workspace`,
+          content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
+            const dialogDocument = content.ownerDocument;
+            const root = element(dialogDocument, "div", "lp-workspace-source-dialog");
+            root.append(
+              element(
+                dialogDocument,
+                "p",
+                "lp-muted",
+                "The document is converted to Markdown and stored once in your source library; the workspace entry references it. Pick the nodes it grounds; leave all unchecked to keep it unlinked.",
+              ),
+            );
+            const status = element(dialogDocument, "p", "lp-muted lp-workspace-source-status");
+            status.setAttribute("role", "status");
+            status.textContent = `Converting ${file.name}…`;
+            const pickerLabel = element(dialogDocument, "span", "lp-field-label", "Linked nodes");
+            const picker = buildPicker(
               dialogDocument,
-              "p",
-              "lp-muted",
-              "The document is converted to Markdown and stored once in your source library; the workspace entry references it. Pick the nodes it grounds; leave all unchecked to keep it unlinked.",
-            ),
-          );
-          const status = element(dialogDocument, "p", "lp-muted lp-workspace-source-status");
-          status.setAttribute("role", "status");
-          status.textContent = `Converting ${file.name}…`;
-          const pickerLabel = element(dialogDocument, "span", "lp-field-label", "Linked nodes");
-          const picker = buildPicker(
-            dialogDocument,
-            pathWithoutNull(),
-            new Set(lastNode ? [lastNode.id] : []),
-          );
-          root.append(status, pickerLabel, picker.root);
+              pathWithoutNull(),
+              new Set(lastNode ? [lastNode.id] : []),
+            );
+            root.append(status, pickerLabel, picker.root);
 
-          const error = element(dialogDocument, "p", "lp-dialog-error");
-          error.setAttribute("role", "alert");
-          error.hidden = true;
+            const error = element(dialogDocument, "p", "lp-dialog-error");
+            error.setAttribute("role", "alert");
+            error.hidden = true;
 
-          const saveHost = element(dialogDocument, "span", "lp-button-host");
-          root.append(error, saveHost);
-          content.append(root);
+            const saveHost = element(dialogDocument, "span", "lp-button-host");
+            root.append(error, saveHost);
+            content.append(root);
 
-          const save = ctx.ui.mountButton(
-            saveHost,
-            {
-              label: "Save to Workspace",
-              variant: "default",
-              size: "sm",
-              disabled: true,
-              onClick: async () => {
-                if (contentSignal.aborted || converted === null) return;
-                error.hidden = true;
-                save.update({ disabled: true, label: "Saving…" });
-                try {
-                  await options.saveSource({
-                    name: converted.name,
-                    markdown: converted.markdown,
-                    links: picker.checked().map((nodeId) => ({ to: nodeId, rel: DOCUMENT_LINK_REL })),
-                  });
-                  if (contentSignal.aborted) return;
-                  close();
-                } catch (problem) {
-                  if (contentSignal.aborted) return;
-                  error.textContent = `Could not file the document: ${describeError(problem)}`;
-                  error.hidden = false;
-                  save.update({ disabled: false, label: "Save to Workspace" });
-                }
+            const save = ctx.ui.mountButton(
+              saveHost,
+              {
+                label: "Save to Workspace",
+                variant: "default",
+                size: "sm",
+                disabled: true,
+                onClick: async () => {
+                  if (contentSignal.aborted || converted === null) return;
+                  error.hidden = true;
+                  save.update({ disabled: true, label: "Saving…" });
+                  try {
+                    await options.saveSource({
+                      name: converted.name,
+                      markdown: converted.markdown,
+                      links: picker.checked().map((nodeId) => ({ to: nodeId, rel: DOCUMENT_LINK_REL })),
+                    });
+                    if (contentSignal.aborted) return;
+                    close();
+                  } catch (problem) {
+                    if (contentSignal.aborted) return;
+                    error.textContent = `Could not file the document: ${describeError(problem)}`;
+                    error.hidden = false;
+                    save.update({ disabled: false, label: "Save to Workspace" });
+                  }
+                },
               },
-            },
-            { signal: contentSignal },
-          );
-          dialogHandles.push(save);
+              { signal: contentSignal },
+            );
+            dialogHandles.push(save);
 
-          let converted: { name: string; markdown: string } | null = null;
-          void (async () => {
-            try {
-              const result = await ctx.documents.toMarkdown(file, { signal: contentSignal });
-              if (contentSignal.aborted) return;
-              converted = { name: result.name, markdown: result.markdown };
-              status.textContent = result.notices.length > 0 ? result.notices.join(" ") : "";
-              save.update({ disabled: false, label: "Save to Workspace" });
-            } catch (problem) {
-              if (contentSignal.aborted) return;
-              status.textContent = "";
-              error.textContent = `Could not convert ${file.name}: ${describeError(problem)}`;
-              error.hidden = false;
-            }
-          })();
+            let converted: { name: string; markdown: string } | null = null;
+            void (async () => {
+              try {
+                const result = await ctx.documents.toMarkdown(file, { signal: contentSignal });
+                if (contentSignal.aborted) return;
+                converted = { name: result.name, markdown: result.markdown };
+                status.textContent = result.notices.length > 0 ? result.notices.join(" ") : "";
+                save.update({ disabled: false, label: "Save to Workspace" });
+              } catch (problem) {
+                if (contentSignal.aborted) return;
+                status.textContent = "";
+                error.textContent = `Could not convert ${file.name}: ${describeError(problem)}`;
+                error.hidden = false;
+              }
+            })();
 
-          return () => {
-            save.dispose();
-            dialogHandles = dialogHandles.filter((handle) => handle !== save);
-            root.remove();
-            resolve();
-          };
+            return () => {
+              save.dispose();
+              dialogHandles = dialogHandles.filter((handle) => handle !== save);
+              root.remove();
+              resolve();
+            };
+          },
         },
-      },
-      { signal },
-      ) as PluginWidgetHandle<never>;
+        { signal },
+      );
       dialogHandles.push(dialog);
     });
   }
@@ -649,7 +651,7 @@ export function createWorkspacePane(
 
   function openAttachmentPackagePreview(pkg: CompanionAttachmentPackage): void {
     const targetNode = lastPath && pkg.target.pathId === lastPath.id ? findNode(lastPath, pkg.target.nodeId) : null;
-    let dialog: PluginWidgetHandle<never> | null = null;
+    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
     const close = (): void => { const current = dialog; dialog = null; current?.dispose(); };
     dialog = ctx.ui.openDialog({
       title: `Import package — ${pkg.producer.label}`,
@@ -709,7 +711,7 @@ export function createWorkspacePane(
         rows.forEach((row) => row.input.addEventListener("change", () => confirm.update({ label: `Attach ${rows.filter((candidate) => candidate.input.checked).length} items` }), { signal: contentSignal }));
         return () => { confirm.dispose(); dialogHandles = dialogHandles.filter((handle) => handle !== confirm); root.remove(); };
       },
-    }, { signal }) as PluginWidgetHandle<never>;
+    }, { signal });
     dialogHandles.push(dialog);
   }
 

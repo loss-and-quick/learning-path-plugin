@@ -196,7 +196,7 @@ test("browser session host posts the documented chat shape and stages the openin
     removeItem: (key: string) => {
       storage.delete(key);
     },
-  } as unknown as Storage;
+  };
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     requests.push({ url, init });
     return {
@@ -229,7 +229,7 @@ test("browser session host posts the documented chat shape and stages the openin
 });
 
 test("browser session host refuses malformed responses and unavailable storage", async () => {
-  const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} } as unknown as Storage;
+  const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
   const badId = createBrowserSessionHost({
     fetch: (async () => ({ ok: true, json: async () => ({ id: "../escape" }) }) as Response) as typeof fetch,
     storage,
@@ -244,7 +244,7 @@ test("browser session host refuses malformed responses and unavailable storage",
 
   const noStorage = createBrowserSessionHost({
     fetch: (async () => ({ ok: true, json: async () => ({ id: "chat-ok" }) }) as Response) as typeof fetch,
-    storage: null as unknown as Storage,
+    storage: null,
   });
   assert.equal(noStorage.stageOpeningPrompt("chat-ok", "brief"), false);
 });

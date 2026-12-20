@@ -6,8 +6,9 @@
  * Dismiss closes the proposal without touching path structure. Nothing here
  * mutates the path; the caller owns the backend calls and feeds state back in.
  */
-import type { PluginFrontendContext, PluginWidgetHandle } from "learnharness-plugin-api";
+import type { PluginFrontendContext } from "learnharness-plugin-api";
 import type { LearningPath, PathNode, PivotSuggestion } from "../domain.ts";
+import type { DisposableHandle } from "../session-types.ts";
 import { NODE_TYPE_LABELS } from "./labels.ts";
 
 export type PivotDecision = "accept" | "dismiss";
@@ -47,7 +48,7 @@ export function createPivotBanner(
   root.setAttribute("aria-live", "polite");
   container.append(root);
 
-  let handles: PluginWidgetHandle<unknown>[] = [];
+  let handles: DisposableHandle[] = [];
   let disposed = false;
 
   const clear = (): void => {

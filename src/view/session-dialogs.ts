@@ -6,11 +6,12 @@
  * Content and every widget belong to the supplied signal, so leaving the view
  * or closing the dialog disposes them.
  */
-import type { PluginFrontendContext, PluginWidgetHandle } from "learnharness-plugin-api";
+import type { PluginDialogProps, PluginFrontendContext, PluginWidgetHandle } from "learnharness-plugin-api";
 import type { ChildSessionKind, LearningPath, PathNode, PluginSettings } from "../domain.ts";
 import type { SessionLauncher } from "../session-launcher.ts";
 import { requestPathHubDraft, requestPathHubTarget } from "../session-navigation.ts";
 import { CHAT_PATH_SUMMARY_MAX } from "../session-types.ts";
+import type { DisposableHandle } from "../session-types.ts";
 import type {
   AvailableSession,
   ChatPathPreview,
@@ -95,8 +96,8 @@ export interface LearningPathMenuOptions {
 export function openLearningPathMenuDialog(
   ctx: PluginFrontendContext,
   options: LearningPathMenuOptions,
-): PluginWidgetHandle<{ title: string; content: unknown }> | null {
-  let dialog: PluginWidgetHandle<never> | null = null;
+): PluginWidgetHandle<PluginDialogProps> | null {
+  let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
   const close = (): void => {
     const current = dialog;
     dialog = null;
@@ -106,7 +107,7 @@ export function openLearningPathMenuDialog(
     title: "Learning Path",
     content: async (container: HTMLElement, contentSignal: AbortSignal) => {
       const document = container.ownerDocument;
-      const handles: PluginWidgetHandle<unknown>[] = [];
+      const handles: DisposableHandle[] = [];
       const root = element(document, "div", "lp-session-dialog");
       const loading = element(document, "p", "lp-muted", "Loading Learning Path options…");
       const error = element(document, "p", "lp-dialog-error");
@@ -201,16 +202,16 @@ export function openLearningPathMenuDialog(
         return cleanup;
       }
     },
-  }, { signal: options.signal }) as PluginWidgetHandle<never>;
-  return dialog as unknown as PluginWidgetHandle<{ title: string; content: unknown }> | null;
+  }, { signal: options.signal });
+  return dialog;
 }
 
 /** Attach the session the action was invoked from to a learner-chosen node. */
 export function openAttachSessionDialog(
   ctx: PluginFrontendContext,
   options: AttachDialogOptions,
-): PluginWidgetHandle<{ title: string; content: unknown }> | null {
-  let dialog: PluginWidgetHandle<never> | null = null;
+): PluginWidgetHandle<PluginDialogProps> | null {
+  let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
 
   const close = (): void => {
     const current = dialog;
@@ -223,7 +224,7 @@ export function openAttachSessionDialog(
       title: "Attach Session to Path",
       content: async (container: HTMLElement, contentSignal: AbortSignal) => {
         const document = container.ownerDocument;
-        const handles: PluginWidgetHandle<unknown>[] = [];
+        const handles: DisposableHandle[] = [];
         const root = element(document, "div", "lp-session-dialog");
         const loading = element(document, "p", "lp-muted", "Loading paths…");
         root.append(loading);
@@ -376,9 +377,9 @@ export function openAttachSessionDialog(
       },
     },
     { signal: options.signal },
-  ) as PluginWidgetHandle<never>;
+  );
 
-  return dialog as unknown as PluginWidgetHandle<{ title: string; content: unknown }> | null;
+  return dialog;
 }
 
 /** Review a bounded saved Teaching-chat outline, then open an unsent Architect draft. */
@@ -388,7 +389,7 @@ function openCreatePathFromChatDialog(ctx: PluginFrontendContext, chatId: string
     title: "Create a Learning Path from This Chat",
     content: async (container, contentSignal) => {
       const document = container.ownerDocument;
-      const handles: PluginWidgetHandle<unknown>[] = [];
+      const handles: DisposableHandle[] = [];
       const root = element(document, "div", "lp-session-dialog");
       const loading = element(document, "p", "lp-muted", "Loading the saved Teaching chat…");
       const error = element(document, "p", "lp-dialog-error");
@@ -484,8 +485,8 @@ ${background}`);
 export function openLinkExistingSessionDialog(
   ctx: PluginFrontendContext,
   options: LinkExistingDialogOptions,
-): PluginWidgetHandle<{ title: string; content: unknown }> | null {
-  let dialog: PluginWidgetHandle<never> | null = null;
+): PluginWidgetHandle<PluginDialogProps> | null {
+  let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
 
   const close = (): void => {
     const current = dialog;
@@ -498,7 +499,7 @@ export function openLinkExistingSessionDialog(
       title: "Link Existing Session",
       content: async (container: HTMLElement, contentSignal: AbortSignal) => {
         const document = container.ownerDocument;
-        const handles: PluginWidgetHandle<unknown>[] = [];
+        const handles: DisposableHandle[] = [];
         const root = element(document, "div", "lp-session-dialog");
         const loading = element(document, "p", "lp-muted", "Loading sessions…");
         root.append(loading);
@@ -604,7 +605,7 @@ export function openLinkExistingSessionDialog(
       },
     },
     { signal: options.signal },
-  ) as PluginWidgetHandle<never>;
+  );
 
-  return dialog as unknown as PluginWidgetHandle<{ title: string; content: unknown }> | null;
+  return dialog;
 }

@@ -224,7 +224,7 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
   const { document } = parseHTML("<!doctype html><html><body><main></main></body></html>");
   Object.defineProperty(globalThis, "document", { configurable: true, value: document });
-  const root = document.querySelector("main") as unknown as HTMLElement;
+  const root = document.querySelector<HTMLElement>("main")!;
 
   const controller = new AbortController();
   const records: MountRecord[] = [];

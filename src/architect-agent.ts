@@ -535,7 +535,7 @@ function saveLearningPathTool(
       architectChatId: { type: "string", description: "Optional legacy field; the server links the active conversation." },
       artifactDefault: { type: "string", enum: ARTIFACT_TYPES },
     }, ["title", "goal", "sourceSpine", "modules"]),
-    ...(jsonInput ? {} : { prepareArguments: (args: unknown) => normalizeDraftArguments(args) as never }),
+    ...(jsonInput ? {} : { prepareArguments: (args: unknown) => normalizeDraftArguments(args) }),
     execute: async (_toolCallId, rawParams, signal) => {
       assertLive(ctx, signal);
       const activeChatId = options.activeChatId();

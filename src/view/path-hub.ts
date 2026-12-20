@@ -16,15 +16,14 @@
 import type {
   PluginAgentSnapshot,
   PluginFrontendContext,
-  PluginWidgetHandle,
 } from "learnharness-plugin-api";
-import type { ArtifactType, ChildSessionKind, LearningPath, PathNode, PivotSuggestion, ProgressionState, WorkspaceManifest } from "../domain.ts";
+import type { ArtifactType, ChildSessionKind, LearningPath, PathNode, PivotSuggestion, ProgressionState, WorkspaceItem, WorkspaceManifest } from "../domain.ts";
+import type { DisposableHandle, PathSummary, SessionStatus } from "../session-types.ts";
 import { triggerBrowserDownload } from "../export.ts";
 import type { ExportedLearningPath, ExportFormat } from "../export.ts";
 import { createSessionLauncher } from "../session-launcher.ts";
 import type { NativeSessionHost } from "../native-session-host.ts";
 import { consumePathHubTarget, subscribePathHubTarget } from "../session-navigation.ts";
-import type { SessionStatus } from "../session-types.ts";
 import {
   ARTIFACT_TYPES,
   PROGRESSION_STATES,
@@ -33,6 +32,7 @@ import {
   recommendedArtifactsFor,
 } from "../domain.ts";
 import { EVENT_ARCHITECT_CHANGED, EVENT_PATHS_CHANGED, EVENT_SETTINGS_CHANGED, EVENT_WORKSPACE_CHANGED } from "../topics.ts";
+import type { ArchitectChangedNotification, PathChangedNotification } from "../topics.ts";
 import { createArchitectPane } from "./architect-pane.ts";
 import { createPathsOverview } from "./paths-overview.ts";
 import { createNodeInspector } from "./node-inspector.ts";
@@ -52,29 +52,17 @@ import {
   artifactLabel,
 } from "./labels.ts";
 
-/** The backend's `paths.list` projection; not a second full path payload.
- * Mirrored by the backend's own `summarize` and the test host: keep all three
- * in sync when a field is added. */
-export interface PathSummary {
-  readonly id: string;
-  readonly title: string;
-  readonly goal: string;
-  readonly updatedAt: string;
-  readonly moduleCount: number;
-  readonly nodeCount: number;
-  readonly sourceMode: "canonical" | "uploaded";
-  /** Spine titles for the overview card: canonical references or uploads. */
-  readonly sourceTitles: readonly string[];
-  /** Ungated node-state inventory: honest counts, never a completion target. */
-  readonly nodeStates: Readonly<Record<ProgressionState, number>>;
-  readonly pendingPivotCount: number;
-  readonly unresolvedErrorCount: number;
-  /** Learner-owned grouping tags; absent on old paths reads as none. */
-  readonly tags: readonly string[];
-  /** The path's one folder home, or null when unfiled. */
-  readonly folder: string | null;
-  readonly architectChatId?: string | null;
+function readNotificationData(value: unknown): Partial<PathChangedNotification & ArchitectChangedNotification> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  return {
+    ...(typeof record.id === "string" ? { id: record.id } : {}),
+    ...(typeof record.created === "boolean" ? { created: record.created } : {}),
+    ...(typeof record.messageCount === "number" ? { messageCount: record.messageCount } : {}),
+  };
 }
+
+export type { PathSummary } from "../session-types.ts";
 
 interface PathsListResult {
   readonly paths: readonly PathSummary[];
@@ -320,9 +308,9 @@ export function mountPathHub(
   let disposed = false;
   let startingSession = false;
   /** Badge handles owned by the current roadmap render; cleared per render. */
-  let cardHandles: PluginWidgetHandle<unknown>[] = [];
+  let cardHandles: DisposableHandle[] = [];
   const chatStatuses = new Map<string, SessionStatus>();
-  const handles: PluginWidgetHandle<unknown>[] = [];
+  const handles: DisposableHandle[] = [];
 
   const pane = createArchitectPane(ctx, architectContainer, signal, {
     // A workspace upload files into the selected path's workspace, linked to
@@ -1246,7 +1234,7 @@ export function mountPathHub(
   async function saveWorkspaceNote(input: AddNoteInput): Promise<void> {
     if (disposed || signal.aborted || !path) return;
     try {
-      await ctx.call("workspace.saveNote", {
+      await ctx.call<{ item: WorkspaceItem }>("workspace.saveNote", {
         pathId: path.id,
         title: input.title,
         markdown: input.markdown,
@@ -1294,7 +1282,7 @@ export function mountPathHub(
   ): Promise<void> {
     if (disposed || signal.aborted || !path) return;
     try {
-      await ctx.call("workspace.updateItemMeta", {
+      await ctx.call<{ item: WorkspaceItem }>("workspace.updateItemMeta", {
         pathId: path.id,
         itemId,
         links: [...links],
@@ -1327,14 +1315,13 @@ export function mountPathHub(
   async function openWorkspaceDirectory(pathId: string): Promise<void> {
     if (disposed || signal.aborted) return;
     try {
-      await ctx.call("workspace.openDirectory", { pathId });
+      await ctx.call<{ directory: string }>("workspace.openDirectory", { pathId });
       if (disposed || signal.aborted) return;
       showError(null);
     } catch (problem) {
       if (disposed || signal.aborted) return;
       showError(
-        `Could not open the workspace folder: ${
-          problem instanceof Error ? problem.message : String(problem)
+        `Could not open the workspace folder: ${problem instanceof Error ? problem.message : String(problem)
         }`,
       );
     }
@@ -1347,14 +1334,13 @@ export function mountPathHub(
   async function openWorkspaceItem(pathId: string, itemId: string): Promise<void> {
     if (disposed || signal.aborted) return;
     try {
-      await ctx.call("workspace.openItem", { pathId, itemId });
+      await ctx.call<{ file: string }>("workspace.openItem", { pathId, itemId });
       if (disposed || signal.aborted) return;
       showError(null);
     } catch (problem) {
       if (disposed || signal.aborted) return;
       showError(
-        `Could not open the item in an editor: ${
-          problem instanceof Error ? problem.message : String(problem)
+        `Could not open the item in an editor: ${problem instanceof Error ? problem.message : String(problem)
         }`,
       );
     }
@@ -1363,7 +1349,7 @@ export function mountPathHub(
   async function deleteWorkspaceItem(itemId: string): Promise<void> {
     if (disposed || signal.aborted || !path) return;
     try {
-      await ctx.call("workspace.deleteItem", { pathId: path.id, itemId });
+      await ctx.call<{ deleted: boolean }>("workspace.deleteItem", { pathId: path.id, itemId });
       if (disposed || signal.aborted) return;
       showError(null);
       await refreshAll();
@@ -1563,8 +1549,8 @@ export function mountPathHub(
   const offNotification = ctx.onNotification((event) => {
     if (signal.aborted || disposed) return;
     if (event.topic === EVENT_PATHS_CHANGED) {
-      const data = event.data as { id?: unknown; created?: unknown } | undefined;
-      if (data?.created === true && typeof data.id === "string") createdPathId = data.id;
+      const data = readNotificationData(event.data);
+      if (data && data.created === true && typeof data.id === "string") createdPathId = data.id;
       void refreshAll();
       return;
     }
@@ -1573,9 +1559,9 @@ export function mountPathHub(
       return;
     }
     if (event.topic === EVENT_ARCHITECT_CHANGED) {
-      const data = event.data as { id?: unknown; messageCount?: unknown } | undefined;
-      const id = typeof data?.id === "string" ? data.id : null;
-      const messageCount = typeof data?.messageCount === "number" ? data.messageCount : undefined;
+      const data = readNotificationData(event.data);
+      const id = data && typeof data.id === "string" ? data.id : null;
+      const messageCount = data && typeof data.messageCount === "number" ? data.messageCount : undefined;
       if (id && id === pane.conversationId()) void pane.refresh(id, messageCount);
     }
   });

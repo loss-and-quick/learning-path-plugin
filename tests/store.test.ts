@@ -416,17 +416,23 @@ test("conversation source attachments persist, detach cleanly and prune on sourc
   const attached = store.attachConversationSources("chat-a", [first.sourceId, second.sourceId, first.sourceId]);
   assert.deepEqual(attached.map((source) => source.sourceId), [first.sourceId, second.sourceId]);
   assert.deepEqual(store.conversationSources("chat-b"), []);
+  store.attachConversationSources("chat-b", [first.sourceId]);
+  assert.deepEqual(store.sourceConversationReferences(first.sourceId), ["chat-a", "chat-b"]);
+  assert.deepEqual(store.sourceConversationReferences(first.sourceId.toUpperCase()), ["chat-a", "chat-b"]);
 
   const reopened = openLearningPathStore(dir);
   assert.deepEqual(reopened.conversationSources("chat-a").map((source) => source.sourceId), [
     first.sourceId,
     second.sourceId,
   ]);
-  assert.deepEqual(reopened.conversationSources("chat-b"), []);
+  assert.deepEqual(reopened.conversationSources("chat-b").map((source) => source.sourceId), [first.sourceId]);
+  assert.deepEqual(reopened.sourceConversationReferences(first.sourceId), ["chat-a", "chat-b"]);
 
   const afterDetach = reopened.detachConversationSource("chat-a", first.sourceId);
   assert.deepEqual(afterDetach.map((source) => source.sourceId), [second.sourceId]);
   assert.equal(reopened.readSource(first.sourceId), "# Syllabus", "detaching keeps the stored source file");
+  assert.deepEqual(reopened.sourceConversationReferences(first.sourceId), ["chat-b"]);
+  reopened.detachConversationSource("chat-b", first.sourceId);
 
   reopened.removeSource(second.sourceId);
   assert.deepEqual(reopened.conversationSources("chat-a"), []);

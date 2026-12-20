@@ -144,6 +144,19 @@ test("source anchors and spines are validated", () => {
     },
   };
   assert.equal(parseLearningPath(uploadedPath).sourceSpine.mode, "uploaded");
+  const mixedCase = JSON.parse(JSON.stringify(uploadedPath));
+  mixedCase.sourceSpine.sources[0].sourceId = mixedCase.sourceSpine.sources[0].sourceId.toUpperCase();
+  const normalized = parseLearningPath(mixedCase);
+  assert.equal(normalized.sourceSpine.mode, "uploaded");
+  if (normalized.sourceSpine.mode === "uploaded") {
+    assert.equal(normalized.sourceSpine.sources[0]?.sourceId, "0f8fad5b-d9cb-469f-a165-70867728950e");
+  }
+  const caseDuplicate = JSON.parse(JSON.stringify(uploadedPath));
+  caseDuplicate.sourceSpine.sources.push({
+    ...caseDuplicate.sourceSpine.sources[0],
+    sourceId: caseDuplicate.sourceSpine.sources[0].sourceId.toUpperCase(),
+  });
+  assert.throws(() => parseLearningPath(caseDuplicate), /duplicate entry/);
 
   const badSourceId = JSON.parse(JSON.stringify(uploadedPath));
   badSourceId.sourceSpine.sources[0].sourceId = "notes-md";

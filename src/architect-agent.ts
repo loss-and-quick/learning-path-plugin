@@ -21,11 +21,18 @@ import type {
   PluginBackendContext,
   PluginModelSpec,
 } from "learnharness-plugin-api";
-import { ARTIFACT_TYPES, DomainValidationError, NODE_TYPES, PROGRESSION_STATES, parseLearningPath } from "./domain.ts";
+import { ARTIFACT_TYPES, DomainValidationError, NODE_TYPES, PROGRESSION_STATES, isSourceId, parseLearningPath } from "./domain.ts";
 import type { LearningPath, UploadedSourceReference } from "./domain.ts";
 import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP } from "./chat-to-path.ts";
 import type { ChatPathProposal } from "./chat-to-path.ts";
 import { buildArchitectSystemPrompt } from "./framework.ts";
+import {
+  architectAccess,
+  assertDraftSources,
+  normalizeSourceId,
+  uploadedSpineSources,
+} from "./source-access.ts";
+import type { DraftSourceProblem } from "./source-access.ts";
 import { StoreError } from "./store.ts";
 import type { ArchitectModelConfig, LearningPathStore } from "./store.ts";
 
@@ -104,49 +111,6 @@ function sourceSummary(source: UploadedSourceReference): Record<string, unknown>
   };
 }
 
-/** Sources scoped to one Architect conversation: explicit conversation
- * attachments plus (for backwards compatibility when refining paths created
- * before conversation-scoped uploads) uploaded sources in the spine of any
- * path produced by this conversation. */
-export function conversationScopedSources(
-  store: LearningPathStore,
-  chatId: string | null,
-): UploadedSourceReference[] {
-  if (!chatId) return [];
-  const byId = new Map(store.sources().map((source) => [source.sourceId, source] as const));
-  const result: UploadedSourceReference[] = [];
-  const seen = new Set<string>();
-  const add = (sourceId: string): void => {
-    if (seen.has(sourceId)) return;
-    const found = byId.get(sourceId);
-    if (!found) return;
-    seen.add(sourceId);
-    result.push(found);
-  };
-  for (const source of store.conversationSources(chatId)) add(source.sourceId);
-  for (const path of store.paths()) {
-    if (path.architectChatId !== chatId) continue;
-    for (const source of uploadedSources(path)) add(source.sourceId);
-  }
-  return result;
-}
-
-/** Source ids readable by one Architect conversation: its attached/spine
- * sources plus node-linked workspace source items on paths it owns. */
-export function readableSourceIdsForChat(store: LearningPathStore, chatId: string | null): Set<string> {
-  const allowed = new Set(conversationScopedSources(store, chatId).map((source) => source.sourceId.toLowerCase()));
-  if (!chatId) return allowed;
-  for (const path of store.paths()) {
-    if (path.architectChatId !== chatId) continue;
-    for (const item of store.workspace(path.id)?.items ?? []) {
-      if (item.kind === "source" && item.sourceId && item.links.some((link) => link.to !== "space")) {
-        allowed.add(item.sourceId.toLowerCase());
-      }
-    }
-  }
-  return allowed;
-}
-
 /** `list_uploaded_sources`: metadata only, scoped to the active conversation. */
 function listUploadedSourcesTool(
   ctx: PluginBackendContext,
@@ -162,7 +126,7 @@ function listUploadedSourcesTool(
     parameters: objectSchema({}),
     execute: async (_toolCallId, _params, signal) => {
       assertLive(ctx, signal);
-      const sources = conversationScopedSources(options.store, options.activeChatId());
+      const sources = architectAccess(options.store, options.activeChatId()).listed;
       return textResult(
         { sources: sources.map(sourceSummary) },
         JSON.stringify({ sources: sources.map(sourceSummary) }),
@@ -205,6 +169,9 @@ function readUploadedSourceChunkTool(
       try {
         const params = readObject(rawParams);
         if (typeof params.sourceId !== "string") throw new Error("sourceId must be a UUID string.");
+        if (!isSourceId(params.sourceId)) {
+          throw new Error("Invalid source ID: expected a UUID.");
+        }
         const offset = params.offset ?? 0;
         const limit = params.limit ?? DEFAULT_SOURCE_CHUNK_CHARS;
         if (!Number.isSafeInteger(offset) || (offset as number) < 0) {
@@ -214,22 +181,28 @@ function readUploadedSourceChunkTool(
           throw new Error(`limit must be an integer between 1 and ${MAX_SOURCE_CHUNK_CHARS}.`);
         }
         const chatId = options.activeChatId();
-        const markdown = options.store.readSource(params.sourceId);
-        const normalizedId = params.sourceId.toLowerCase();
-        const allowed = readableSourceIdsForChat(options.store, chatId);
-        if (markdown === null || !allowed.has(normalizedId)) {
-          const known = conversationScopedSources(options.store, chatId)
+        // Authorize before touching file content: an unreadable id never
+        // reads the source file, so no content leaks through the error.
+        const access = architectAccess(options.store, chatId);
+        const normalizedId = normalizeSourceId(params.sourceId);
+        const reference = access.readableById.get(normalizedId);
+        if (reference === undefined) {
+          const known = access.listed
             .map((source) => `${source.sourceId} (${source.name})`)
             .join(", ");
           throw new Error(
             `Unknown uploaded source "${params.sourceId}". Known sources: ${known || "none"}.`,
           );
         }
+        const markdown = options.store.readSource(normalizedId);
+        if (markdown === null) {
+          throw new Error(
+            `Uploaded source "${normalizedId}" (${reference.name}) is listed for this conversation but has no readable content.`,
+          );
+        }
         const start = Math.min(offset as number, markdown.length);
         const end = Math.min(start + (limit as number), markdown.length);
-        const name =
-          options.store.sources().find((source) => source.sourceId === normalizedId)?.name ??
-          `${normalizedId}.md`;
+        const name = reference.name;
         const result = {
           sourceId: normalizedId,
           name,
@@ -448,7 +421,12 @@ function getLearningPathTool(
       const chatId = options.activeChatId();
       let path: LearningPath | null = null;
       if (typeof params.id === "string") {
-        path = options.store.path(params.id);
+        const candidate = options.store.path(params.id);
+        // Outlining is restricted to owned paths: a path another conversation
+        // saved, an ownerless legacy path and an unknown id all get the same
+        // scoped error and leak no metadata. A null conversation id owns
+        // nothing, matching the save tool's refusal without a conversation.
+        path = candidate && chatId !== null && candidate.architectChatId === chatId ? candidate : null;
       } else if (chatId) {
         path = options.store
           .paths()
@@ -456,7 +434,13 @@ function getLearningPathTool(
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null;
       }
       if (!path) {
-        const known = options.store.paths().map((candidate) => ({ id: candidate.id, title: candidate.title }));
+        // Discovery is scoped to the conversation's own paths: a foreign or
+        // unknown id gets the same error and never lists other conversations'
+        // paths (their ids and titles are metadata this conversation must not see).
+        const known = architectAccess(options.store, chatId).ownedPaths.map((candidate) => ({
+          id: candidate.id,
+          title: candidate.title,
+        }));
         if (typeof params.id === "string") {
           return errorResult(`Unknown learning path "${params.id}". Known paths: ${JSON.stringify(known)}`);
         }
@@ -473,22 +457,16 @@ function pathRevision(path: LearningPath): string {
   return createHash("sha256").update(JSON.stringify(path)).digest("hex");
 }
 
-function assertUploadedSources(store: LearningPathStore, path: LearningPath, chatId: string | null = null): void {
-  const readable = chatId === null ? null : readableSourceIdsForChat(store, chatId);
-  for (const source of uploadedSources(path)) {
-    if (store.readSource(source.sourceId) === null) {
-      throw new DraftError(
-        `Source spine references uploaded source "${source.sourceId}" (${source.name}), which is not stored. ` +
-          "Call list_uploaded_sources and use a real sourceId.",
-      );
-    }
-    if (readable !== null && !readable.has(source.sourceId)) {
-      throw new DraftError(
-        `Source spine references uploaded source "${source.sourceId}" (${source.name}), which is not attached to this Architect conversation. ` +
-          "Call list_uploaded_sources and use a listed sourceId.",
-      );
-    }
+/** The first save-time source problem as a model-facing message. */
+function draftSourceMessage(problem: DraftSourceProblem, approval: boolean): string {
+  if (problem.kind === "unauthorized") {
+    return approval
+      ? `Source spine references uploaded source "${problem.sourceId}" (${problem.name}), which is not attached to this Architect conversation. ` +
+          "Call list_uploaded_sources and use a listed sourceId."
+      : "Source spine references an uploaded source unavailable to this Architect conversation.";
   }
+  return `Source spine references uploaded source "${problem.sourceId}" (${problem.name}), which is not stored. ` +
+    "Call list_uploaded_sources and use a real sourceId.";
 }
 
 /** The frontend approves a specific committed tool result, never caller-supplied path data. */
@@ -499,7 +477,12 @@ export function approveChatPathProposal(store: LearningPathStore, chatId: string
   }
   const now = new Date().toISOString();
   const path = parseLearningPath({ ...proposal.path, architectChatId: chatId, createdAt: existing?.createdAt ?? now, updatedAt: now });
-  assertUploadedSources(store, path, chatId);
+  // Authorization is recomputed at approval time: the persisted scope decides,
+  // never the staging-time check that accepted the proposal.
+  const problems = assertDraftSources(store, architectAccess(store, chatId), uploadedSpineSources(path.sourceSpine));
+  if (problems.length > 0) {
+    throw new DraftError(draftSourceMessage(problems[0]!, true));
+  }
   return store.savePath(path);
 }
 
@@ -585,21 +568,13 @@ function saveLearningPathTool(
         candidate.updatedAt = now;
         candidate.architectChatId = requiresApproval ? null : chatId;
         parsed = parseLearningPath(candidate);
-        const pathSources = uploadedSources(parsed);
-        const allowedSourceIds = pathSources.length === 0
-          ? new Set<string>()
-          : readableSourceIdsForChat(options.store, requiresApproval ? activeChatId : chatId);
-        for (const source of pathSources) {
-          const sourceId = source.sourceId.toLowerCase();
-          if (!allowedSourceIds.has(sourceId)) {
-            return errorResult("Source spine references an uploaded source unavailable to this Architect conversation.");
-          }
-          if (options.store.readSource(sourceId) === null) {
-            return errorResult(
-              `Source spine references uploaded source "${source.sourceId}" (${source.name}), which is not stored. ` +
-                "Call list_uploaded_sources and use a real sourceId.",
-            );
-          }
+        // The persisted scope decides, never the model's claims: chat-origin
+        // staging authorizes against the staging conversation (its own path,
+        // documented exception to the null-chat rule) and approval recomputes.
+        const access = architectAccess(options.store, requiresApproval ? activeChatId : chatId);
+        const problems = assertDraftSources(options.store, access, uploadedSpineSources(parsed.sourceSpine));
+        if (problems.length > 0) {
+          return errorResult(draftSourceMessage(problems[0]!, false));
         }
         assertLive(ctx, signal);
       } catch (error) {
@@ -648,11 +623,6 @@ function saveLearningPathTool(
       );
     },
   };
-}
-
-function uploadedSources(path: LearningPath): readonly UploadedSourceReference[] {
-  if (path.sourceSpine.mode === "uploaded") return path.sourceSpine.sources;
-  return path.sourceSpine.supplements ?? [];
 }
 
 /** Build the definition the host registers; exposed for lifecycle assertions. */

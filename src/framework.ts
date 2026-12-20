@@ -27,6 +27,7 @@ import type {
   SourceSpine,
   WorkspaceManifest,
 } from "./domain.ts";
+import { childAccess } from "./source-access.ts";
 
 export interface NodeTypeGuide {
   readonly type: NodeType;
@@ -413,9 +414,9 @@ export function buildChildSessionBrief(input: ChildSessionBriefInput): ChildSess
 
   // Titles only: the brief stays small no matter how much material accumulates,
   // and learner writing never reaches the model without the bounded read tool.
-  const workspaceItems = (input.workspace?.items ?? []).filter((item) =>
-    item.links.some((link) => link.to === nodeId),
-  );
+  // The same childAccess selector gates the native read tool, so the brief and
+  // the tool can never disagree about which items this node may see.
+  const workspaceItems = childAccess(path, nodeId, input.workspace ?? null).linkedItems;
   const workspaceLines =
     workspaceItems.length === 0
       ? ["No learner workspace material is linked to this node."]

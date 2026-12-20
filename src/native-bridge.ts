@@ -48,6 +48,7 @@ import {
   updateNodeProgress,
 } from "./session-links.ts";
 import type { LearningPathStore } from "./store.ts";
+import { childAccess, normalizeSourceId } from "./source-access.ts";
 import { CHILD_PIVOT_TYPES } from "./tool-names.ts";
 
 export const NATIVE_AGENTS: readonly PluginAgentKind[] = ["prober", "teacher", "practice"];
@@ -589,29 +590,22 @@ function readWorkspaceItemTool(
         }
         const pathId = located.path.id;
         const known = (item: WorkspaceItem) => `${item.id} (${item.kind}: ${item.title})`;
-        const items = store.workspace(pathId)?.items ?? [];
-        const item = items.find((candidate) => candidate.id === itemId);
+        const workspace = store.workspace(pathId);
+        // Recomputed on every invocation: never cached across calls or mutations.
+        const access = childAccess(located.path, located.node.id, workspace);
+        const item = access.linkedItems.find((candidate) => candidate.id === itemId);
         if (!item) {
-          const spineSources = located.path.sourceSpine.mode === "uploaded"
-            ? located.path.sourceSpine.sources
-            : located.path.sourceSpine.supplements ?? [];
-          const source = spineSources.find((candidate) => candidate.sourceId.toLowerCase() === itemId.toLowerCase());
-          const linkedSource = items.find((candidate) =>
-            candidate.kind === "source" && candidate.sourceId?.toLowerCase() === itemId.toLowerCase() &&
-            candidate.links.some((link) => link.to === located.node.id),
-          );
-          const sourceId = source?.sourceId ?? linkedSource?.sourceId;
-          if (sourceId) {
-            const markdown = store.readSource(sourceId);
+          const entry = access.readableById.get(normalizeSourceId(itemId));
+          if (entry) {
+            const markdown = store.readSource(entry.sourceId);
             if (markdown === null) {
-              throw new Error(`Uploaded source "${sourceId}" is listed for this path but has no readable content.`);
+              throw new Error(`Uploaded source "${entry.sourceId}" is listed for this path but has no readable content.`);
             }
-            const title = source?.name ?? linkedSource!.title;
             const start = Math.min(offset as number, markdown.length);
             const end = Math.min(start + (limit as number), markdown.length);
             const result = {
-              itemId: sourceId,
-              title,
+              itemId: entry.sourceId,
+              title: entry.title,
               kind: "source",
               chunkStart: start,
               chunkEnd: end,
@@ -621,24 +615,15 @@ function readWorkspaceItemTool(
             };
             return textResult(result, JSON.stringify(result));
           }
-          const knownSources = spineSources.map(
-            (entry) => `${entry.sourceId} (source: ${entry.name})`,
+          // Suggestions stay inside this node's scope: linked items and spine
+          // sources only, never other nodes' material or unrelated filings.
+          const knownSources = [...access.readableById.values()].map(
+            (source) => `${source.sourceId} (source: ${source.title})`,
           );
           throw new Error(
             `Unknown workspace item or path source. Known items: ${
-              [...items.map(known), ...knownSources].join(", ") || "none"
+              [...access.linkedItems.map(known), ...knownSources].join(", ") || "none"
             }.`,
-          );
-        }
-        // Context is link-scoped: agents may only read items linked to the
-        // node this session is for. The learner's unlinked browsing material
-        // stays invisible to agent context.
-        const nodeId = located.node.id;
-        const linked = item.links.some((link) => link.to === nodeId);
-        if (!linked) {
-          throw new Error(
-            `Workspace item "${item.title}" is not linked to this node (${nodeId}). ` +
-              `Linked items only: ${items.filter((i) => i.links.some((l) => l.to === nodeId)).map(known).join(", ") || "none"}.`,
           );
         }
         // A source item references the global sources store; its text is read

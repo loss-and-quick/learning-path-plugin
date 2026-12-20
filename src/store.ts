@@ -536,6 +536,18 @@ export interface LearningPathStore {
   sources(): readonly UploadedSourceReference[];
   /** Live uploaded sources explicitly attached to one Architect conversation. */
   conversationSources(conversationId: string): readonly UploadedSourceReference[];
+  /** Persisted attachment ids for an Architect conversation, including an
+   * upload whose content file vanished. Access policy authorizes these ids
+   * before attempting a content read. */
+  conversationSourceIds(conversationId: string): readonly string[];
+  /** Indexed source metadata even when its content file is missing; null for
+   * unindexed direct writes or unknown ids. */
+  sourceMetadata(sourceId: string): UploadedSourceReference | null;
+  /** Conversation ids whose explicit conversationSources entry attaches one
+   * uploaded source. Retention references, distinct from visibility: a path
+   * deletion never strips another conversation's attachment; backend deletion
+   * may clean only the deleted path owner's own attachment. */
+  sourceConversationReferences(sourceId: string): readonly string[];
   /** Attach existing uploaded source ids to an Architect conversation. */
   attachConversationSources(conversationId: string, sourceIds: readonly string[]): readonly UploadedSourceReference[];
   /** Detach one uploaded source id from an Architect conversation (keeps the file). */
@@ -1178,6 +1190,25 @@ export function openLearningPathStore(dataDirectory: string): LearningPathStore 
     sources: () => listSources(),
 
     conversationSources: (conversationId) => liveConversationSources(conversationId),
+
+    conversationSourceIds(conversationId) {
+      const id = assertConversationId(conversationId);
+      return sourceState.conversationSources[id] ?? [];
+    },
+
+    sourceMetadata(sourceId) {
+      const id = assertSourceId(sourceId);
+      return sourceState.sources.find((source) => source.sourceId.toLowerCase() === id) ?? null;
+    },
+
+    sourceConversationReferences(sourceId) {
+      const id = assertSourceId(sourceId);
+      const references: string[] = [];
+      for (const [conversationId, ids] of Object.entries(sourceState.conversationSources)) {
+        if (ids.includes(id)) references.push(conversationId);
+      }
+      return references;
+    },
 
     attachConversationSources(conversationId, sourceIds) {
       const chatId = assertConversationId(conversationId);

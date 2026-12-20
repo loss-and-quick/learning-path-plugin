@@ -28,7 +28,6 @@ import type {
 } from "learnharness-plugin-api";
 import {
   ARCHITECT_DEFINITION_ID,
-  conversationScopedSources,
   approveChatPathProposal,
   buildArchitectDefinition,
   registerArchitect,
@@ -60,6 +59,7 @@ import type {
 import { buildChildSessionBrief } from "./framework.ts";
 import { exportLearningPath } from "./export.ts";
 import { registerNativeBridge } from "./native-bridge.ts";
+import { architectAccess, pathSourceIds } from "./source-access.ts";
 import {
   addChildLink,
   findChatLink,
@@ -232,17 +232,6 @@ function readFolderInput(value: unknown): string | null | undefined {
     }
     throw error;
   }
-}
-
-/** Include both the curriculum and the learner's filed workspace sources. */
-function sourceIdsForPath(store: LearningPathStore, path: LearningPath): Set<string> {
-  const spine = path.sourceSpine;
-  const uploads = spine.mode === "uploaded" ? spine.sources : spine.supplements ?? [];
-  const ids = new Set(uploads.map((source) => source.sourceId.toLowerCase()));
-  for (const item of store.workspace(path.id)?.items ?? []) {
-    if (item.kind === "source" && item.sourceId) ids.add(item.sourceId.toLowerCase());
-  }
-  return ids;
 }
 
 function preferenceModel(preferences: ArchitectPreferences | undefined): ArchitectModelConfig | null {
@@ -893,8 +882,14 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     };
   });
 
-  // Path deletion touches only plugin-owned records and orphaned converted
-  // uploads. Native chats and Knowledge Graph records stay host-owned.
+  // Path deletion touches only plugin-owned records and converted uploads no
+  // longer referenced. Native chats and Knowledge Graph records stay host-owned.
+  // Retention contract: a source is retained while any other path references
+  // it or any conversation other than the deleted path's own still attaches it
+  // explicitly; deleting a path never strips another conversation's
+  // attachment. The one cleanup kept from the pre-scoping behaviour is scoped
+  // to the deleted path's own conversation: when nothing else references the
+  // source, that conversation's attachment is pruned along with the file.
   handle("paths.delete", (input) => {
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     const pathId = readText(object(input, "paths.delete").pathId, "pathId", { max: 128 });
@@ -910,25 +905,34 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       };
     }
 
-    const sourceIds = sourceIdsForPath(store, path);
+    const sourceIds = pathSourceIds(path, store.workspace(pathId));
+    const ownConversation = path.architectChatId ?? null;
     const chatIds = new Set(orderedNodes(path).flatMap((node) => node.childSessions.map((link) => link.chatId)));
     const stillReferenced = new Set<string>();
+    const attachedElsewhere = new Set<string>();
     // Read references before deleting anything: an unreadable workspace is
     // not evidence that its sources are unreferenced.
     if (sourceIds.size > 0) {
       for (const other of store.paths()) {
         if (other.id === pathId) continue;
-        for (const sourceId of sourceIdsForPath(store, other)) stillReferenced.add(sourceId);
+        for (const sourceId of pathSourceIds(other, store.workspace(other.id))) stillReferenced.add(sourceId);
+      }
+      for (const sourceId of sourceIds) {
+        if (stillReferenced.has(sourceId)) continue;
+        if (store.sourceConversationReferences(sourceId).some((id) => id !== ownConversation)) {
+          attachedElsewhere.add(sourceId);
+        }
       }
     }
     const deleted = store.deletePath(pathId);
     const removedSources: string[] = [];
     const retainedSources: string[] = [];
     for (const sourceId of sourceIds) {
-      if (stillReferenced.has(sourceId)) {
+      if (stillReferenced.has(sourceId) || attachedElsewhere.has(sourceId)) {
         retainedSources.push(sourceId);
         continue;
       }
+      if (ownConversation !== null) store.detachConversationSource(ownConversation, sourceId);
       store.removeSource(sourceId);
       removedSources.push(sourceId);
     }
@@ -948,7 +952,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const value = input === undefined ? {} : object(input, "sources.list");
     if (value.conversationId !== undefined) {
       const conversationId = readText(value.conversationId, "conversationId", { max: 128 });
-      return { sources: conversationScopedSources(store, conversationId) };
+      return { sources: architectAccess(store, conversationId).listed };
     }
     return { sources: store.sources() };
   });
@@ -975,7 +979,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       ...saved,
       ...(conversationId === null
         ? {}
-        : { conversationSources: conversationScopedSources(store, conversationId) }),
+        : { conversationSources: architectAccess(store, conversationId).listed }),
     };
   });
 
@@ -1455,7 +1459,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
           return {
             conversation,
             deduplicated: true,
-            sources: conversationScopedSources(store, conversation.id),
+            sources: architectAccess(store, conversation.id).listed,
           };
         } catch {
           createRequests.delete(requestId);
@@ -1495,7 +1499,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     return {
       conversation,
       deduplicated: false,
-      sources: conversationScopedSources(store, conversation.id),
+      sources: architectAccess(store, conversation.id).listed,
     };
   });
 
@@ -1505,7 +1509,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const id = readText(object(input, "architect.get").id, "id", { max: 128 });
     const conversation = ctx.agents.get(id);
     watch(id);
-    return { conversation, sources: conversationScopedSources(store, id) };
+    return { conversation, sources: architectAccess(store, id).listed };
   });
 
   // Stream ticks read live state only; committed history comes from architect.get.
@@ -1562,7 +1566,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       kind: "sent",
       status: conversation.status,
     });
-    return { conversation, sources: conversationScopedSources(store, id) };
+    return { conversation, sources: architectAccess(store, id).listed };
   });
 
   handle("architect.detachSource", (input) => {
@@ -1573,7 +1577,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     ctx.agents.get(id);
     store.detachConversationSource(id, sourceId);
     emit(EVENT_SOURCES_CHANGED, { sourceId, conversationId: id, detached: true });
-    return { sources: conversationScopedSources(store, id) };
+    return { sources: architectAccess(store, id).listed };
   });
 
   handle("architect.approveChatPath", (input) => {

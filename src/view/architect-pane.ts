@@ -307,13 +307,20 @@ export function createArchitectPane(
         sourceId: source.sourceId,
       });
       if (signal.aborted || disposed || loadVersion !== targetVersion) return;
+      let stillAvailable = false;
       if (Array.isArray(result.sources)) {
         setAttachedSources(result.sources);
+        // The backend keeps listing a source this conversation can still read
+        // through a path it saved: the detach removed the attachment, not the
+        // source itself.
+        stillAvailable = result.sources.some((entry) => entry.sourceId === source.sourceId);
       } else {
         attachedSources = attachedSources.filter((candidate) => candidate.sourceId !== source.sourceId);
         renderAttachedSources();
       }
-      uploadStatus.textContent = `Removed ${source.name} from this conversation.`;
+      uploadStatus.textContent = stillAvailable
+        ? `Removed ${source.name} from this conversation; it stays available through a learning path this conversation saved.`
+        : `Removed ${source.name} from this conversation.`;
       uploadStatus.className = "lp-upload-status";
       delete uploadStatus.dataset.state;
     } catch (problem) {

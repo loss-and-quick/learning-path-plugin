@@ -505,7 +505,7 @@ export function mountSettingsPage(
             : `Removed ${result.removedSources.length} orphaned converted source file(s).` +
               (result.retainedSources.length === 0
                 ? ""
-                : ` ${result.retainedSources.length} source file(s) are still used by another path.`);
+                : ` ${result.retainedSources.length} source file(s) are still used by another path or Architect conversation.`);
         message =
           `Deleted "${summary.title}". ${sources} ${result.preservedChats} native chat link(s) released; ` +
           "native chats and Knowledge Graph records were not touched.";
@@ -532,7 +532,7 @@ export function mountSettingsPage(
               "p",
               "lp-dialog-text",
               `This deletes the plugin's path record (${summary.moduleCount} module(s), ${summary.nodeCount} node(s)) ` +
-                "and any converted source files that no other path uses.",
+                "and any converted source files that no other path or Architect conversation uses.",
             ),
           );
           content.append(

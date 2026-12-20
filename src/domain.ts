@@ -470,7 +470,7 @@ function readUploadedSourceReference(value: unknown, path: string): UploadedSour
   const sourceId = readString(record.sourceId, `${path}.sourceId`, { max: 128 });
   if (!isSourceId(sourceId)) fail(`${path}.sourceId`, "must be a UUID");
   return {
-    sourceId,
+    sourceId: sourceId.toLowerCase(),
     name: readString(record.name, `${path}.name`, { max: 300 }),
     uploadedAt: readTimestamp(record.uploadedAt, `${path}.uploadedAt`),
     ...(record.byteSize === undefined
@@ -1045,7 +1045,7 @@ function readWorkspaceItem(value: unknown, path: string): WorkspaceItem {
     }
     const candidate = readString(record.sourceId, `${path}.sourceId`, { max: 128 });
     if (!isSourceId(candidate)) fail(`${path}.sourceId`, "must be a UUID");
-    sourceId = candidate;
+    sourceId = candidate.toLowerCase();
   }
   if (kind === "source" && sourceId === undefined) {
     fail(`${path}.sourceId`, 'is required for kind "source"');

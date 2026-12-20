@@ -984,13 +984,16 @@ test("the workspace read tool serves linked items only: unlinked material is nev
 
     const refusedUnlinked = await runTool(tools, "learning_path_read_workspace_item", { itemId: unlinked.id });
     assert.equal(refusedUnlinked.isError, true);
-    assert.match(refusedUnlinked.text, /is not linked to this node/);
-    assert.doesNotMatch(refusedUnlinked.text, /never enters agent context/, "the body never leaks through the error");
+    assert.match(refusedUnlinked.text, /Unknown workspace item/);
+    assert.doesNotMatch(refusedUnlinked.text, /Private scratchpad|never enters agent context/, "unlinked metadata and body never leak through the error");
     assert.match(refusedUnlinked.text, new RegExp(linked.id), "the error offers the linked items instead");
+    assert.doesNotMatch(refusedUnlinked.text, new RegExp(otherNode.id), "suggestions exclude another node's item");
 
     const refusedOther = await runTool(tools, "learning_path_read_workspace_item", { itemId: otherNode.id });
     assert.equal(refusedOther.isError, true);
-    assert.match(refusedOther.text, /is not linked to this node/);
+    assert.match(refusedOther.text, /Unknown workspace item/);
+    assert.doesNotMatch(refusedOther.text, /Filed under another node/, "another node's title stays hidden");
+    assert.doesNotMatch(refusedOther.text, new RegExp(unlinked.id), "suggestions exclude unlinked items");
 
     const served = await runTool(tools, "learning_path_read_workspace_item", { itemId: linked.id });
     assert.equal(served.isError, false);

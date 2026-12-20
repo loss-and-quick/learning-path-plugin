@@ -336,6 +336,54 @@ test("uploaded sources are scoped to their Architect draft/conversation and neve
   );
 });
 
+test("Architect source reads authorize before touching foreign source content and path outlines stay ownership-scoped", async (t) => {
+  const h = host(t);
+  const chatA = await createConversation(h);
+  const foreign = await saveSource(h, "foreign.md", "FOREIGN SOURCE CONTENT", chatA);
+  const saved = await h.runTool<ToolResult>("save_learning_path", { ...rawPath(), id: "owned-by-a" });
+  assert.equal(saved.isError, undefined);
+
+  await createConversation(h);
+  const filename = path.join(h.dataDirectory, SOURCES_DIRECTORY, `${foreign.reference.sourceId}.md`);
+  const originalRead = fs.readFileSync;
+  let foreignRead = false;
+  fs.readFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (target === filename) foreignRead = true;
+    return originalRead(target, ...(rest as [BufferEncoding]));
+  }) as typeof fs.readFileSync;
+  try {
+    const unreadable = await h.runTool<ToolResult>("read_uploaded_source_chunk", {
+      sourceId: foreign.reference.sourceId,
+    });
+    assert.equal(unreadable.isError, true);
+    assert.match(unreadable.details.error, /Known sources: none/);
+    assert.equal(foreignRead, false, "an unreadable source id must not read its content file");
+  } finally {
+    fs.readFileSync = originalRead;
+  }
+
+  const foreignOutline = await h.runTool<ToolResult>("get_learning_path", { id: "owned-by-a" });
+  assert.equal(foreignOutline.isError, true);
+  assert.match(foreignOutline.details.error, /Known paths: \[\]/);
+  assert.doesNotMatch(foreignOutline.details.error, /Linear algebra/);
+});
+
+test("Architect draft validation reports missing content after authorizing persisted attachment metadata", async (t) => {
+  const h = host(t);
+  const chatId = await createConversation(h);
+  const saved = await saveSource(h, "missing-on-disk.md", "Stored metadata survives.", chatId);
+  fs.unlinkSync(path.join(h.dataDirectory, SOURCES_DIRECTORY, `${saved.reference.sourceId}.md`));
+
+  const rejected = await h.runTool<ToolResult>("save_learning_path", {
+    ...rawPath(),
+    id: "missing-content-source",
+    sourceSpine: { mode: "uploaded", sources: [saved.reference] },
+  });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.details.error, /missing-on-disk\.md.*not stored/);
+  assert.doesNotMatch(rejected.details.error, /unavailable to this Architect conversation/);
+});
+
 test("save_learning_path validates, links the conversation and preserves identity on update", async (t) => {
   const h = host(t);
   const chatId = await createConversation(h);

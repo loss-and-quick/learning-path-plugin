@@ -401,7 +401,7 @@ export function createPathsOverview(
               "p",
               "lp-dialog-text",
               `This deletes the plugin's path record (${summary.moduleCount} module(s), ${summary.nodeCount} node(s)), ` +
-                "its workspace and any converted source files no other path uses.",
+              "its workspace and any converted source files no other path or Architect conversation uses.",
             ),
           );
           dialogRoot.append(

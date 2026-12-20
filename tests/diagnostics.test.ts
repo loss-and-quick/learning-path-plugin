@@ -518,6 +518,37 @@ test("path deletion removes only plugin records and orphaned uploads", async (t)
   await assert.rejects(h.call("paths.delete", { pathId: 42 }), /pathId must be a string/);
 });
 
+test("path deletion retains explicit attachments in another Architect conversation", async (t) => {
+  const directory = temporaryDirectory(t);
+  const h = host(t, { dataDirectory: directory });
+  const owner = await createConversation(h);
+  const source = await h.call<{ reference: { sourceId: string; name: string; uploadedAt: string } }>("sources.save", {
+    name: "retained-by-other-chat.md",
+    markdown: "Retained content",
+    conversationId: owner,
+  });
+  const owned = uploadedPath("path-owned-by-owner", source.reference);
+  await savePath(h, owned);
+  const other = await createConversation(h);
+  await h.call("sources.save", {
+    name: "retained-by-other-chat.md",
+    markdown: "Retained content",
+    conversationId: other,
+  });
+
+  const deletion = await h.call<{ removedSources: string[]; retainedSources: string[] }>("paths.delete", {
+    pathId: owned.id,
+  });
+  assert.deepEqual(deletion.removedSources, []);
+  assert.deepEqual(deletion.retainedSources, [source.reference.sourceId]);
+  assert.equal(openLearningPathStore(directory).readSource(source.reference.sourceId), "Retained content");
+  assert.deepEqual(
+    (await h.call<{ sources: { sourceId: string }[] }>("sources.list", { conversationId: other })).sources.map((entry) => entry.sourceId),
+    [source.reference.sourceId],
+    "deleting one path never strips another conversation's explicit attachment",
+  );
+});
+
 test("path deletion counts workspace filings as source references", async (t) => {
   const directory = temporaryDirectory(t);
   const h = host(t, { dataDirectory: directory });

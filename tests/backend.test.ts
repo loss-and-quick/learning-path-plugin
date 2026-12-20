@@ -662,6 +662,94 @@ test("Architect saves accept only conversation-scoped uploads and legacy own-pat
   await h.call("architect.abort", { id: chatB });
 });
 
+test("Architect saves bound-check anchor locators against real converted content", async (t) => {
+  const h = host(t);
+  const chatId = await startArchitectRun(h);
+  const markdown = "# Chapter one\n\nAlpha beta gamma delta epsilon.";
+  const source = await saveSource(h, "anchored.md", markdown, chatId);
+  const sourceId = source.reference.sourceId;
+  const foreign = await saveSource(h, "foreign.md", "foreign body", chatId);
+  const anchor = (locator?: { offset: number; length?: number }, sourceIdValue = sourceId) => ({
+    reference: "anchored.md",
+    sourceId: sourceIdValue,
+    ...(locator === undefined ? {} : { locator }),
+  });
+  const draft = (
+    sourceAnchor: unknown,
+    existing?: { id: string; moduleId: string; nodeId: string },
+  ) => ({
+    ...(existing === undefined ? {} : { id: existing.id }),
+    title: "Anchored path",
+    goal: "Read one window",
+    sourceSpine: { mode: "uploaded", sources: [source.reference] },
+    modules: [
+      {
+        ...(existing === undefined ? {} : { id: existing.moduleId }),
+        title: "M",
+        nodes: [
+          {
+            ...(existing === undefined ? {} : { id: existing.nodeId }),
+            type: "concept",
+            title: "Window",
+            goal: "Read it",
+            sourceAnchor,
+          },
+        ],
+      },
+    ],
+  });
+
+  const saved = await h.runTool<ToolResult>("save_learning_path", draft(anchor({ offset: 14, length: 11 })));
+  assert.equal(saved.isError, undefined, saved.details?.error);
+  const path = (await h.call<{ path: any }>("paths.get", { id: saved.details.pathId })).path;
+  const node = path.modules[0].nodes[0];
+  assert.deepEqual(node.sourceAnchor.locator, { offset: 14, length: 11 });
+
+  const beyond = await h.runTool<ToolResult>(
+    "save_learning_path",
+    draft(anchor({ offset: markdown.length - 2, length: 5 }), { id: path.id, moduleId: path.modules[0].id, nodeId: node.id }),
+  );
+  assert.equal(beyond.isError, true);
+  assert.match(beyond.details.error, new RegExp(`Node "${node.id}"`));
+  assert.match(beyond.details.error, new RegExp(sourceId));
+  assert.match(beyond.details.error, /converted Markdown/);
+  assert.match(beyond.details.error, /not a PDF page number/);
+  assert.equal(
+    (await h.call<{ path: any }>("paths.get", { id: path.id })).path.modules[0].nodes[0].sourceAnchor.locator.offset,
+    14,
+    "a rejected save writes nothing",
+  );
+
+  const foreignAnchor = await h.runTool<ToolResult>(
+    "save_learning_path",
+    draft(anchor(undefined, foreign.reference.sourceId), { id: path.id, moduleId: path.modules[0].id, nodeId: node.id }),
+  );
+  assert.equal(foreignAnchor.isError, true);
+  assert.match(foreignAnchor.details.error, /not in this path's source spine/);
+
+  // Re-echoing the unchanged human anchor keeps the machine link...
+  const refined = await h.runTool<ToolResult>(
+    "save_learning_path",
+    draft({ reference: "anchored.md" }, { id: path.id, moduleId: path.modules[0].id, nodeId: node.id }),
+  );
+  assert.equal(refined.isError, undefined, refined.details?.error);
+  const refinedNode = (await h.call<{ path: any }>("paths.get", { id: path.id })).path.modules[0].nodes[0];
+  assert.equal(refinedNode.sourceAnchor.sourceId, sourceId);
+  assert.deepEqual(refinedNode.sourceAnchor.locator, { offset: 14, length: 11 });
+
+  // ...but a rewritten anchor is a new claim and does not inherit it.
+  const rewritten = await h.runTool<ToolResult>(
+    "save_learning_path",
+    draft({ reference: "anchored.md", chapter: "2" }, { id: path.id, moduleId: path.modules[0].id, nodeId: node.id }),
+  );
+  assert.equal(rewritten.isError, undefined, rewritten.details?.error);
+  const rewrittenNode = (await h.call<{ path: any }>("paths.get", { id: path.id })).path.modules[0].nodes[0];
+  assert.equal(rewrittenNode.sourceAnchor.sourceId, undefined);
+  assert.equal(rewrittenNode.sourceAnchor.locator, undefined);
+
+  await h.call("architect.abort", { id: chatId });
+});
+
 test("switching the shared Architect model is refused while a conversation is running", async (t) => {
   const h = host(t);
   const chatId = await createConversation(h);

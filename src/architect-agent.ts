@@ -22,17 +22,18 @@ import type {
   PluginModelSpec,
 } from "learnharness-plugin-api";
 import { ARTIFACT_TYPES, DomainValidationError, NODE_TYPES, PROGRESSION_STATES, isSourceId, parseLearningPath } from "./domain.ts";
-import type { LearningPath, UploadedSourceReference } from "./domain.ts";
+import type { LearningPath, SourceAnchor, UploadedSourceReference } from "./domain.ts";
 import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP } from "./chat-to-path.ts";
 import type { ChatPathProposal } from "./chat-to-path.ts";
 import { buildArchitectSystemPrompt } from "./framework.ts";
 import {
   architectAccess,
+  assertAnchorSources,
   assertDraftSources,
   normalizeSourceId,
   uploadedSpineSources,
 } from "./source-access.ts";
-import type { DraftSourceProblem } from "./source-access.ts";
+import type { AnchorSourceProblem, DraftSourceProblem } from "./source-access.ts";
 import { StoreError } from "./store.ts";
 import type { ArchitectModelConfig, LearningPathStore } from "./store.ts";
 
@@ -228,6 +229,11 @@ function readUploadedSourceChunkTool(
 const sourceAnchorSchema = objectSchema({
   reference: { type: "string", description: "Exact title of a source in sourceSpine." },
   chapter: { type: "string" }, section: { type: "string" }, pages: { type: "string" },
+  sourceId: { type: "string", description: "UUID of an uploaded source in this path's spine (from list_uploaded_sources or read_uploaded_source_chunk)." },
+  locator: objectSchema({
+    offset: { type: "integer", minimum: 0, description: "UTF-16 offset into that source's converted Markdown, as observed in a chunk read; not a PDF page." },
+    length: { type: "integer", minimum: 1, description: "Optional window length in UTF-16 code units." },
+  }, ["offset"]),
 }, ["reference"]);
 const SERVER_OWNED = "Server-owned learner state: ignored for existing nodes, omit for new nodes.";
 const nodeDraftSchema = objectSchema({
@@ -340,6 +346,26 @@ function pathOutline(path: LearningPath): Record<string, unknown> {
   };
 }
 
+/** An edited node that keeps its human anchor keeps its machine link too:
+ * a refinement that does not touch the anchor must not silently drop the
+ * sourceId/locator (the model rarely echoes fields it did not change). A
+ * rewritten anchor is a new claim and must carry its own link. */
+function preserveAnchorLocator(previous: SourceAnchor | undefined, next: unknown): unknown {
+  if (previous?.sourceId === undefined || !isRecord(next)) return next;
+  if (next.sourceId !== undefined || next.locator !== undefined) return next;
+  const unchanged =
+    next.reference === previous.reference &&
+    next.chapter === previous.chapter &&
+    next.section === previous.section &&
+    next.pages === previous.pages;
+  if (!unchanged) return next;
+  return {
+    ...next,
+    sourceId: previous.sourceId,
+    ...(previous.locator === undefined ? {} : { locator: previous.locator }),
+  };
+}
+
 /** Complete the server-owned fields without changing existing learner state on refinement. */
 function completeDraft(args: Record<string, unknown>, existing: LearningPath | null, chatId: string | null): Record<string, unknown> {
   const modules = args.modules;
@@ -385,6 +411,7 @@ function completeDraft(args: Record<string, unknown>, existing: LearningPath | n
           // links, errors and pivots recorded since the model last looked must survive.
           const complete = {
             ...oldNode, ...node, id,
+            sourceAnchor: preserveAnchorLocator(oldNode?.sourceAnchor, node.sourceAnchor),
             progression: oldNode?.progression ?? node.progression ?? "unstarted",
             interleavesNodeIds: node.interleavesNodeIds ?? oldNode?.interleavesNodeIds ?? preceding.slice(-2),
             childSessions: oldNode?.childSessions ?? node.childSessions ?? [],
@@ -469,6 +496,25 @@ function draftSourceMessage(problem: DraftSourceProblem, approval: boolean): str
     "Call list_uploaded_sources and use a real sourceId.";
 }
 
+/** The first save-time anchor problem as a model-facing message. */
+function anchorSourceMessage(problem: AnchorSourceProblem, approval: boolean): string {
+  const where = `Node "${problem.nodeId}" anchors uploaded source "${problem.sourceId}"`;
+  switch (problem.kind) {
+    case "unauthorized":
+      return approval
+        ? `${where} (${problem.name}), which is not attached to this Architect conversation. Call list_uploaded_sources and use a listed sourceId, or drop the anchor's sourceId/locator.`
+        : `Node "${problem.nodeId}" anchors an uploaded source unavailable to this Architect conversation.`;
+    case "missing":
+      return `${where} (${problem.name}), which is not stored. Call list_uploaded_sources and use a real sourceId.`;
+    case "outOfBounds":
+      return (
+        `${where} (${problem.name}) at offset ${problem.offset}` +
+        `${problem.length === undefined ? "" : ` length ${problem.length}`}, beyond its ${problem.total} characters of converted Markdown. ` +
+        "Read the source with read_uploaded_source_chunk and use an observed offset: a locator is a UTF-16 window into converted text, not a PDF page number."
+      );
+  }
+}
+
 /** The frontend approves a specific committed tool result, never caller-supplied path data. */
 export function approveChatPathProposal(store: LearningPathStore, chatId: string, proposal: ChatPathProposal): LearningPath {
   const existing = store.path(proposal.path.id);
@@ -479,9 +525,14 @@ export function approveChatPathProposal(store: LearningPathStore, chatId: string
   const path = parseLearningPath({ ...proposal.path, architectChatId: chatId, createdAt: existing?.createdAt ?? now, updatedAt: now });
   // Authorization is recomputed at approval time: the persisted scope decides,
   // never the staging-time check that accepted the proposal.
-  const problems = assertDraftSources(store, architectAccess(store, chatId), uploadedSpineSources(path.sourceSpine));
+  const access = architectAccess(store, chatId);
+  const problems = assertDraftSources(store, access, uploadedSpineSources(path.sourceSpine));
   if (problems.length > 0) {
     throw new DraftError(draftSourceMessage(problems[0]!, true));
+  }
+  const anchorProblems = assertAnchorSources(store, access, path);
+  if (anchorProblems.length > 0) {
+    throw new DraftError(anchorSourceMessage(anchorProblems[0]!, true));
   }
   return store.savePath(path);
 }
@@ -575,6 +626,10 @@ function saveLearningPathTool(
         const problems = assertDraftSources(options.store, access, uploadedSpineSources(parsed.sourceSpine));
         if (problems.length > 0) {
           return errorResult(draftSourceMessage(problems[0]!, false));
+        }
+        const anchorProblems = assertAnchorSources(options.store, access, parsed);
+        if (anchorProblems.length > 0) {
+          return errorResult(anchorSourceMessage(anchorProblems[0]!, false));
         }
         assertLive(ctx, signal);
       } catch (error) {

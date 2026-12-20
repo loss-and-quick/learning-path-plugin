@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { LearningPath, UploadedSourceReference, WorkspaceManifest } from "../src/domain.ts";
 import {
   architectAccess,
+  assertAnchorSources,
   assertDraftSources,
   childAccess,
   pathSourceIds,
@@ -125,6 +126,52 @@ test("assertDraftSources authorizes persisted access before reads, dedupes UUIDs
     { kind: "unauthorized", sourceId: FOREIGN_ID, name: "unreadable-model-name.md" },
     { kind: "missing", sourceId: SUPPLEMENT_ID, name: "stored-missing.md" },
   ]);
+});
+
+test("assertAnchorSources authorizes first, bounds-checks locators and reads each source once", () => {
+  const source = reference(UUID, "window.md");
+  const missing = reference(SUPPLEMENT_ID, "gone.md");
+  const markdown = "0123456789";
+  const reads: string[] = [];
+  const store = {
+    ...storeFixture([], [source, missing], {}, { chat: [source, missing] }),
+    readSource: (sourceId: string) => {
+      reads.push(sourceId);
+      return sourceId === UUID ? markdown : null;
+    },
+  } as unknown as LearningPathStore;
+  const access = architectAccess(store, "chat");
+  const anchor = (sourceId: string | undefined, offset?: number, length?: number) => ({
+    reference: "anchor",
+    ...(sourceId === undefined ? {} : { sourceId }),
+    ...(offset === undefined ? {} : { locator: { offset, ...(length === undefined ? {} : { length }) } }),
+  });
+  const path = {
+    ...clone(makePath()),
+    sourceSpine: { mode: "uploaded" as const, sources: [source, missing] },
+    modules: [
+      {
+        id: "m",
+        title: "M",
+        nodes: [
+          { ...makePath().modules[0]!.nodes[0]!, id: "n-in", sourceAnchor: anchor(UUID, 2, 3) },
+          { ...makePath().modules[0]!.nodes[0]!, id: "n-end", sourceAnchor: anchor(UUID, markdown.length) },
+          { ...makePath().modules[0]!.nodes[0]!, id: "n-past", sourceAnchor: anchor(UUID, 8, 5) },
+          { ...makePath().modules[0]!.nodes[0]!, id: "n-missing", sourceAnchor: anchor(SUPPLEMENT_ID) },
+          { ...makePath().modules[0]!.nodes[0]!, id: "n-foreign", sourceAnchor: anchor(FOREIGN_ID, 0, 1) },
+          { ...makePath().modules[0]!.nodes[0]!, id: "n-plain", sourceAnchor: { reference: "no link" } },
+        ],
+      },
+    ],
+  } as LearningPath;
+
+  const problems = assertAnchorSources(store, access, path);
+  assert.deepEqual(problems, [
+    { kind: "outOfBounds", nodeId: "n-past", sourceId: UUID, name: "window.md", offset: 8, length: 5, total: 10 },
+    { kind: "missing", nodeId: "n-missing", sourceId: SUPPLEMENT_ID, name: "gone.md" },
+    { kind: "unauthorized", nodeId: "n-foreign", sourceId: FOREIGN_ID, name: "anchor" },
+  ]);
+  assert.deepEqual(reads, [UUID, SUPPLEMENT_ID], "one read per source, reused across nodes; foreign ids never read");
 });
 
 test("pathSourceIds is a retention set across spine uploads, supplements and every workspace source filing", () => {

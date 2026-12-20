@@ -6,6 +6,7 @@
  * is checked here, and validated records are rebuilt without unknown keys so the
  * store never persists arbitrary JSON.
  */
+import { normalizeSourceId, uploadedSpineSources } from "./source-access.ts";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonRecord = { [key: string]: JsonValue };
@@ -167,12 +168,25 @@ export interface ArtifactConfig {
   readonly instructions?: string;
 }
 
+/** A resolvable window into one uploaded source's converted Markdown.
+ * Offsets count UTF-16 code units, the same unit both chunk readers use; they
+ * are positions in the converted text, never PDF page numbers. */
+export interface SourceLocator {
+  readonly offset: number;
+  readonly length?: number;
+}
+
 export interface SourceAnchor {
   /** Title of the canonical reference or uploaded source this node is anchored to. */
   readonly reference: string;
   readonly chapter?: string;
   readonly section?: string;
   readonly pages?: string;
+  /** UUID of an uploaded source in the path's spine; links the anchor to real
+   * content. A locator is only meaningful together with it. */
+  readonly sourceId?: string;
+  /** Converted-Markdown window inside `sourceId`; not a PDF page mapping. */
+  readonly locator?: SourceLocator;
 }
 
 export interface CanonicalReference {
@@ -420,8 +434,30 @@ function readStringArray(
   });
 }
 
+function readSourceLocator(value: unknown, path: string): SourceLocator {
+  const record = readObject(value, path);
+  const offset = readInteger(record.offset, `${path}.offset`);
+  const length =
+    record.length === undefined ? undefined : readInteger(record.length, `${path}.length`, { min: 1 });
+  if (length !== undefined && !Number.isSafeInteger(offset + length)) {
+    fail(path, "offset plus length must stay a safe integer");
+  }
+  return { offset, ...(length === undefined ? {} : { length }) };
+}
+
 function readSourceAnchor(value: unknown, path: string): SourceAnchor {
   const record = readObject(value, path);
+  let sourceId: string | undefined;
+  if (record.sourceId !== undefined) {
+    const id = readString(record.sourceId, `${path}.sourceId`, { max: 128 });
+    if (!isSourceId(id)) fail(`${path}.sourceId`, "must be a UUID");
+    sourceId = id.toLowerCase();
+  }
+  const locator =
+    record.locator === undefined ? undefined : readSourceLocator(record.locator, `${path}.locator`);
+  if (locator !== undefined && sourceId === undefined) {
+    fail(`${path}.locator`, "requires a sourceId: an offset means nothing without its source");
+  }
   const anchor: SourceAnchor = {
     reference: readString(record.reference, `${path}.reference`, { max: 200 }),
     ...(record.chapter === undefined
@@ -433,6 +469,8 @@ function readSourceAnchor(value: unknown, path: string): SourceAnchor {
     ...(record.pages === undefined
       ? {}
       : { pages: readString(record.pages, `${path}.pages`, { max: 120 }) }),
+    ...(sourceId === undefined ? {} : { sourceId }),
+    ...(locator === undefined ? {} : { locator }),
   };
   return anchor;
 }
@@ -726,10 +764,17 @@ function readLearningPathValue(value: unknown): LearningPath {
   return parsed;
 }
 
-/** Ids are unique and every cross-reference resolves; a path is one graph, not a tree of typos. */
+/** Ids are unique and every cross-reference resolves; a path is one graph, not a tree of typos.
+ * A node's anchor may link only to an uploaded source this path's own spine holds
+ * (corpus uploads or supplements, the `uploadedSpineSources` policy). This is a
+ * membership check over the record itself: whether the content still exists is a
+ * save/approve-time question, so an old path whose source is gone still opens. */
 function assertPathGraph(path: LearningPath): void {
   const moduleIds = new Set<string>();
   const nodes = new Map<string, PathNode>();
+  const spineSourceIds = new Set(
+    uploadedSpineSources(path.sourceSpine).map((source) => normalizeSourceId(source.sourceId)),
+  );
   for (const module of path.modules) {
     if (moduleIds.has(module.id)) fail("path.modules", `duplicate module id "${module.id}"`);
     moduleIds.add(module.id);
@@ -752,6 +797,15 @@ function assertPathGraph(path: LearningPath): void {
         if (pivot.insertedNodeId !== undefined && !nodes.has(pivot.insertedNodeId)) {
           fail(`node "${node.id}".pivotSuggestions`, `unknown inserted node id "${pivot.insertedNodeId}"`);
         }
+      }
+      if (
+        node.sourceAnchor.sourceId !== undefined &&
+        !spineSourceIds.has(normalizeSourceId(node.sourceAnchor.sourceId))
+      ) {
+        fail(
+          `node "${node.id}".sourceAnchor.sourceId`,
+          `uploaded source "${node.sourceAnchor.sourceId}" is not in this path's source spine`,
+        );
       }
     }
   }
@@ -1128,12 +1182,27 @@ export function parseWorkspaceItem(value: unknown): WorkspaceItem {
   return readWorkspaceItem(value, "item");
 }
 
-/** Human-readable anchor, e.g. `OSTEP — chapter 26, section 27.1, pages 301-320`. */
+/** Human-readable anchor, e.g. `OSTEP — chapter 26, section 27.1, pages 301-320`.
+ * The machine locator, when present, is appended as a bracketed suffix: it is
+ * a UTF-16 window into the uploaded source's converted Markdown, not a page.
+ * Without `sourceId`/`locator` the output is exactly the human anchor. */
 export function formatSourceAnchor(anchor: SourceAnchor): string {
   const parts = [
     anchor.chapter === undefined ? undefined : `chapter ${anchor.chapter}`,
     anchor.section === undefined ? undefined : `section ${anchor.section}`,
     anchor.pages === undefined ? undefined : `pages ${anchor.pages}`,
   ].filter((part): part is string => part !== undefined);
-  return parts.length === 0 ? anchor.reference : `${anchor.reference} — ${parts.join(", ")}`;
+  const human = parts.length === 0 ? anchor.reference : `${anchor.reference} — ${parts.join(", ")}`;
+  if (anchor.sourceId === undefined) return human;
+  const locator = anchor.locator;
+  const machine = [
+    `source ${anchor.sourceId}`,
+    ...(locator === undefined
+      ? []
+      : [
+          `offset ${locator.offset}`,
+          ...(locator.length === undefined ? [] : [`length ${locator.length}`]),
+        ]),
+  ].join(", ");
+  return `${human} [${machine}]`;
 }

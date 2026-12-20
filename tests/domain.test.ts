@@ -118,7 +118,7 @@ test("every error category is a cognitive root cause, not a number", () => {
   ]);
 });
 
-test("source anchors and spines are validated", () => {
+test("source anchors are validated", () => {
   const emptyAnchor = rawPath();
   emptyAnchor.modules[0].nodes[0].sourceAnchor.reference = "   ";
   assert.throws(() => parseLearningPath(emptyAnchor), /sourceAnchor\.reference/);
@@ -305,6 +305,65 @@ test("artifact catalog covers every type with a pedagogical justification", () =
   assert.equal(ARTIFACT_TYPES.length, 6);
 });
 
+test("source anchors accept a resolvable source link and reject malformed or foreign ones", () => {
+  // An anchor saved before the fields existed still parses unchanged.
+  const legacy = parseLearningPath(makePath()).modules[0]!.nodes[0]!.sourceAnchor;
+  assert.deepEqual(legacy, { reference: "OSTEP", chapter: "26", section: "27.1", pages: "301-320" });
+
+  const uploadedSpine = () => {
+    const value = rawPath();
+    value.sourceSpine = {
+      mode: "uploaded",
+      sources: [{ sourceId: UUID, name: "corpus.md", uploadedAt: AT }],
+    };
+    return value;
+  };
+  const linked = uploadedSpine();
+  linked.modules[0].nodes[0].sourceAnchor = {
+    reference: "corpus.md",
+    sourceId: UUID.toUpperCase(),
+    locator: { offset: 10, length: 20 },
+  };
+  const anchor = parseLearningPath(linked).modules[0]!.nodes[0]!.sourceAnchor;
+  assert.equal(anchor.sourceId, UUID, "source ids are stored lowercase like every other reader");
+  assert.deepEqual(anchor.locator, { offset: 10, length: 20 });
+
+  // Canonical-mode uploaded supplements are spine sources too.
+  const supplement = rawPath();
+  supplement.sourceSpine = {
+    mode: "canonical",
+    references: [{ title: "OSTEP", kind: "textbook" }],
+    supplements: [{ sourceId: UUID, name: "notes.md", uploadedAt: AT }],
+  };
+  supplement.modules[0].nodes[1].sourceAnchor = { reference: "notes.md", sourceId: UUID, locator: { offset: 0 } };
+  assert.equal(parseLearningPath(supplement).modules[0]!.nodes[1]!.sourceAnchor.sourceId, UUID);
+
+  const foreign = rawPath();
+  foreign.modules[0].nodes[0].sourceAnchor = { reference: "OSTEP", sourceId: UUID, locator: { offset: 0, length: 1 } };
+  assert.throws(() => parseLearningPath(foreign), /not in this path's source spine/);
+
+  const orphanLocator = rawPath();
+  orphanLocator.modules[0].nodes[0].sourceAnchor = { reference: "OSTEP", locator: { offset: 1 } };
+  assert.throws(() => parseLearningPath(orphanLocator), /locator: requires a sourceId/);
+
+  const badId = uploadedSpine();
+  badId.modules[0].nodes[0].sourceAnchor = { reference: "corpus.md", sourceId: "not-a-uuid" };
+  assert.throws(() => parseLearningPath(badId), /sourceId: must be a UUID/);
+
+  for (const locator of [
+    { offset: -1 },
+    { offset: 1.5 },
+    { offset: 0, length: 0 },
+    { offset: 0, length: -2 },
+    { offset: 0, length: 1.5 },
+    { offset: Number.MAX_SAFE_INTEGER, length: 2 },
+  ]) {
+    const malformed = uploadedSpine();
+    malformed.modules[0].nodes[0].sourceAnchor = { reference: "corpus.md", sourceId: UUID, locator };
+    assert.throws(() => parseLearningPath(malformed), /locator/, JSON.stringify(locator));
+  }
+});
+
 test("formats a source anchor for prompts without inventing missing parts", () => {
   assert.equal(
     formatSourceAnchor({ reference: "OSTEP", chapter: "26", section: "27.1", pages: "301-320" }),
@@ -312,6 +371,14 @@ test("formats a source anchor for prompts without inventing missing parts", () =
   );
   assert.equal(formatSourceAnchor({ reference: "OSTEP" }), "OSTEP");
   assert.equal(formatSourceAnchor({ reference: "OSTEP", section: "3.1" }), "OSTEP — section 3.1");
+  assert.equal(
+    formatSourceAnchor({ reference: "OSTEP", section: "3.1", sourceId: UUID, locator: { offset: 40, length: 12 } }),
+    `OSTEP — section 3.1 [source ${UUID}, offset 40, length 12]`,
+  );
+  assert.equal(
+    formatSourceAnchor({ reference: "OSTEP", sourceId: UUID }),
+    `OSTEP [source ${UUID}]`,
+  );
 });
 
 test("companion attachment packages validate bounded learner imports", () => {

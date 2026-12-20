@@ -176,6 +176,66 @@ export function assertDraftSources(
   return problems;
 }
 
+/** One node anchor the save may not persist. */
+export type AnchorSourceProblem =
+  | { readonly kind: "unauthorized"; readonly nodeId: string; readonly sourceId: string; readonly name: string }
+  | { readonly kind: "missing"; readonly nodeId: string; readonly sourceId: string; readonly name: string }
+  | {
+      readonly kind: "outOfBounds";
+      readonly nodeId: string;
+      readonly sourceId: string;
+      readonly name: string;
+      readonly offset: number;
+      readonly length?: number;
+      readonly total: number;
+    };
+
+/** Authorize and bound-check every `sourceId` anchor link of a candidate path.
+ * Authorization comes from the same persisted access scope as spine sources;
+ * each source's Markdown is read at most once per call, however many nodes
+ * point into it. `locator` offsets are UTF-16 code units into the converted
+ * Markdown (the chunk readers' unit), never PDF page numbers. */
+export function assertAnchorSources(
+  store: LearningPathStore,
+  access: ArchitectAccess,
+  path: LearningPath,
+): readonly AnchorSourceProblem[] {
+  const problems: AnchorSourceProblem[] = [];
+  const markdownBySource = new Map<string, string | null>();
+  for (const node of path.modules.flatMap((module) => module.nodes)) {
+    const anchor = node.sourceAnchor;
+    if (anchor.sourceId === undefined) continue;
+    const sourceId = normalizeSourceId(anchor.sourceId);
+    const stored = access.readableById.get(sourceId);
+    if (stored === undefined) {
+      // Never repeat library metadata for an id this conversation cannot read.
+      problems.push({ kind: "unauthorized", nodeId: node.id, sourceId, name: anchor.reference });
+      continue;
+    }
+    if (!markdownBySource.has(sourceId)) markdownBySource.set(sourceId, store.readSource(sourceId));
+    const markdown = markdownBySource.get(sourceId) ?? null;
+    if (markdown === null) {
+      problems.push({ kind: "missing", nodeId: node.id, sourceId, name: stored.name });
+      continue;
+    }
+    const locator = anchor.locator;
+    if (locator === undefined) continue;
+    const end = locator.length === undefined ? locator.offset : locator.offset + locator.length;
+    if (locator.offset > markdown.length || end > markdown.length) {
+      problems.push({
+        kind: "outOfBounds",
+        nodeId: node.id,
+        sourceId,
+        name: stored.name,
+        offset: locator.offset,
+        ...(locator.length === undefined ? {} : { length: locator.length }),
+        total: markdown.length,
+      });
+    }
+  }
+  return problems;
+}
+
 /** Every source id a path holds a reference to: spine uploads (including
  * supplements) plus workspace source filings, whatever their links. This is
  * the retention set for path deletion, not a visibility set. */

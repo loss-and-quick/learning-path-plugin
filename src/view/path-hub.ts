@@ -35,6 +35,16 @@ import { EVENT_ARCHITECT_CHANGED, EVENT_PATHS_CHANGED, EVENT_SETTINGS_CHANGED, E
 import type { ArchitectChangedNotification, PathChangedNotification } from "../topics.ts";
 import { createArchitectPane } from "./architect-pane.ts";
 import type { ArchitectDraft } from "./architect-pane.ts";
+import {
+  architectVisible,
+  effectiveNodeId,
+  initialHubState,
+  inspectorTab as inspectorTabOf,
+  inspectorVisible,
+  isEditingSelectedPath,
+  transition,
+} from "./hub-state.ts";
+import type { HubEffect, HubEvent, HubState } from "./hub-state.ts";
 import { createPathsOverview } from "./paths-overview.ts";
 import { createNodeInspector } from "./node-inspector.ts";
 import type { NodeInspectorChange } from "./node-inspector.ts";
@@ -158,7 +168,6 @@ export function mountPathHub(
     architectOpen: false,
     selectedPathId: null,
   };
-  let restorationPending = true;
   const coldStart = !restoreState.hasSnapshot;
   const root = element(document, "div", "lp-hub");
   container.append(root);
@@ -276,8 +285,8 @@ export function mountPathHub(
   let path: LearningPath | null = null;
   /** The selected path's workspace manifest, or null before the first item. */
   let workspace: WorkspaceManifest | null = null;
-  let selectedPathId: string | null = restoreState.hasSnapshot ? restoreState.selectedPathId : null;
-  let selectedNodeId: string | null = null;
+  /** Selection, inspector and Architect target: one reducer owns them all. */
+  let state: HubState = initialHubState();
   /** Window shape the learner controls: Expand stretches the window across
    * the whole hub, and a dragged width (null = the measured default half)
    * survives re-renders and background refreshes. */
@@ -289,26 +298,8 @@ export function mountPathHub(
   let inspectorOffset: { x: number; y: number } | null = null;
   /** Last inspector node: switching nodes rewinds the window's content to the top. */
   let lastInspectorNodeId: string | null = null;
-  /** The learner closed the detailed view; refreshes keep it closed. */
-  let nodeDeselected = false;
-  /** Which tab of the floating window is in view. The ledger tab survives
-   * refreshes and node switches (the ledger is for the path, not one node);
-   * a closed window or a new path resets to the details tab. */
-  let inspectorTab: "details" | "workspace" = "details";
-  /** True when the header opened the workspace without selecting a node. */
-  let workspaceWindowOpen = false;
-  /** Whether the Architect pane is visible. Visibility is separate from
-   * refinement: New path also opens the pane, but on a fresh draft rather
-   * than the selected path's conversation. */
-  let architectOpen = restoreState.hasSnapshot ? restoreState.architectOpen : false;
-  /** Path whose Architect conversation was last opened automatically. Background
-   * refreshes for the same path never switch away from the conversation in view. */
-  let autoLoadedPathId: string | null = null;
   let appliedMountState = false;
   let composerDraftRestored = false;
-
-  /** A path the Architect just created; selected if the pane shows its conversation. */
-  let createdPathId: string | null = null;
   let loadToken = 0;
   let disposed = false;
   let startingSession = false;
@@ -321,7 +312,7 @@ export function mountPathHub(
   const pane = createArchitectPane(ctx, architectContainer, signal, {
     // A workspace upload files into the selected path's workspace, linked to
     // the node in view; without a selection the pane declines with a message.
-    uploadTarget: () => (path === null ? null : { path, nodeId: selectedNodeId }),
+    uploadTarget: () => (path === null ? null : { path, nodeId: currentNodeId() }),
   });
   const launcher = createSessionLauncher(ctx, { host: options.sessionHost });
   const inspector = createNodeInspector(ctx, inspectorDetails, signal, {
@@ -383,7 +374,7 @@ export function mountPathHub(
 
   const overview = createPathsOverview(ctx, overviewContainer, signal, {
     selectPath(pathId) {
-      if (pathId !== selectedPathId) void selectPath(pathId);
+      if (pathId !== state.selectedPathId) void selectPath(pathId);
     },
     tagsChanged() {
       void refreshAll();
@@ -398,18 +389,70 @@ export function mountPathHub(
 
   const live = (token: number): boolean => !disposed && !signal.aborted && token === loadToken;
 
+  const paneFacts = () => ({
+    conversationId: pane.conversationId(),
+    isNewDraft: pane.isNewDraft(),
+  });
+
+  /** Apply one reducer event and project the restore snapshot. The returned
+   * effects are data-only intents the call site executes against the pane. */
+  function reduce(event: HubEvent): readonly HubEffect[] {
+    const result = transition(state, event);
+    state = result.state;
+    syncRestoreState();
+    return result.effects;
+  }
+
+  /** The pane owns its conversation: mirror it before deciding from it. */
+  function observePane(): void {
+    reduce({ type: "paneObserved", pane: paneFacts() });
+  }
+
+  function mountSeed(): {
+    hasSnapshot: boolean;
+    conversationId: string | null;
+    architectOpen: boolean;
+    selectedPathId: string | null;
+    hasDraft: boolean;
+  } {
+    return {
+      hasSnapshot: restoreState.hasSnapshot,
+      conversationId: restoreState.conversationId,
+      architectOpen: restoreState.architectOpen,
+      selectedPathId: restoreState.selectedPathId,
+      hasDraft: restoreState.draft !== undefined,
+    };
+  }
+
+  /** First node of the current path: the inspector's automatic choice. */
+  function firstNodeId(): string | null {
+    return path?.modules[0]?.nodes[0]?.id ?? null;
+  }
+
+  /** The node in view, explicitly selected or still on the automatic pick. */
+  function currentNodeId(): string | null {
+    return effectiveNodeId(state, firstNodeId());
+  }
+
+  function selectedNode(): PathNode | null {
+    return path ? nodeById(path, currentNodeId()) : null;
+  }
+
+  function claimedChatIds(): string[] {
+    return summaries.flatMap((entry) => (entry.architectChatId ? [entry.architectChatId] : []));
+  }
+
   function syncRestoreState(): void {
-    if (!options.architectRestore || restorationPending || !appliedMountState) return;
+    if (!options.architectRestore || state.restorePending || !appliedMountState) return;
     restoreState.conversationId = pane.conversationId();
-    restoreState.architectOpen = architectOpen;
-    restoreState.selectedPathId = selectedPathId;
+    restoreState.architectOpen = state.architect.open;
+    restoreState.selectedPathId = state.selectedPathId;
     restoreState.draft = pane.snapshotDraft();
     restoreState.hasSnapshot = true;
   }
 
   function beginInteraction(): void {
-    restorationPending = false;
-    syncRestoreState();
+    reduce({ type: "interactionStarted" });
   }
 
   function showError(message: string | null): void {
@@ -421,8 +464,9 @@ export function mountPathHub(
   /** Paint selection on the existing cards instead of rebuilding the view, so
    * a keyboard-triggered selection keeps focus on its card. */
   function applySelection(): void {
+    const nodeId = currentNodeId();
     for (const card of root.querySelectorAll<HTMLElement>(".lp-node-card")) {
-      const isSelected = selectedNodeId !== null && card.dataset.nodeId === selectedNodeId;
+      const isSelected = nodeId !== null && card.dataset.nodeId === nodeId;
       card.classList.toggle("lp-node-card-selected", isSelected);
       card.classList.toggle("lp-roadmap-card-selected", isSelected);
       card.setAttribute("aria-pressed", isSelected ? "true" : "false");
@@ -431,16 +475,13 @@ export function mountPathHub(
 
   function selectNode(nodeId: string | null): void {
     if (disposed || signal.aborted) return;
-    selectedNodeId = nodeId;
-    if (nodeId !== null) {
-      workspaceWindowOpen = false;
-      inspectorTab = "details";
+    if (nodeId === null) {
+      // Closing the detailed view is an explicit learner choice: background
+      // refreshes must not silently reselect a node and reopen the window.
+      reduce({ type: "inspectorDeselected" });
+    } else {
+      reduce({ type: "inspectorNodeSelected", nodeId });
     }
-    // Closing the detailed view is an explicit learner choice: background
-    // refreshes must not silently reselect a node and reopen the window.
-    nodeDeselected = nodeId === null;
-    // A closed window resets to the details tab: reopening never surprises.
-    if (nodeId === null) inspectorTab = "details";
     applySelection();
     renderInspector();
   }
@@ -458,7 +499,7 @@ export function mountPathHub(
     const card = document.createElement("button");
     card.setAttribute("type", "button");
     card.dataset.nodeId = node.id;
-    const selected = node.id === selectedNodeId;
+    const selected = node.id === currentNodeId();
     const classes = ["lp-node-card", "lp-roadmap-card"];
     if (selected) {
       classes.push("lp-node-card-selected", "lp-roadmap-card-selected");
@@ -796,9 +837,9 @@ export function mountPathHub(
 
   function renderInspector(): void {
     if (disposed || signal.aborted) return;
-    const node = path ? nodeById(path, selectedNodeId) : null;
+    const node = selectedNode();
     const wasHidden = inspectorContainer.hidden;
-    const visible = node !== null || workspaceWindowOpen;
+    const visible = inspectorVisible(state, firstNodeId());
     inspectorContainer.hidden = !visible;
     // A different node is fresh content: rewind to the top. Background refreshes
     // of the same node keep the learner's scroll position.
@@ -822,7 +863,7 @@ export function mountPathHub(
     const itemCount = workspace?.items.length ?? 0;
     workspaceTab.textContent =
       itemCount === 0 ? "Workspace ledger" : `Workspace ledger (${itemCount} item${itemCount === 1 ? "" : "s"})`;
-    const showWorkspace = inspectorTab === "workspace";
+    const showWorkspace = inspectorTabOf(state) === "workspace";
     detailsTab.setAttribute("aria-pressed", showWorkspace ? "false" : "true");
     workspaceTab.setAttribute("aria-pressed", showWorkspace ? "true" : "false");
     inspectorDetails.hidden = showWorkspace;
@@ -837,18 +878,18 @@ export function mountPathHub(
    * switches; only a closed window or a new path resets to the details. */
   function selectInspectorTab(next: "details" | "workspace"): void {
     if (disposed || signal.aborted) return;
-    inspectorTab = next;
+    reduce({ type: "inspectorTabSelected", tab: next, nodeId: currentNodeId() });
     renderInspector();
   }
 
   function renderHeader(): void {
     if (disposed || signal.aborted) return;
-    syncRestoreState();
+    observePane();
     pathSelect.replaceChildren();
     for (const summaryItem of summaries) {
       const option = element(document, "option", undefined, summaryItem.title);
       option.value = summaryItem.id;
-      if (summaryItem.id === selectedPathId) option.selected = true;
+      if (summaryItem.id === state.selectedPathId) option.selected = true;
       pathSelect.append(option);
     }
     pathSelect.disabled = summaries.length === 0;
@@ -872,9 +913,7 @@ export function mountPathHub(
     createButton.update({ disabled: false });
     // The toggle reads "on" only while the pane shows the selected path's own
     // conversation — never while it is open on a fresh new-path draft.
-    const refineOn = Boolean(
-      architectOpen && path?.architectChatId && path.architectChatId === pane.conversationId(),
-    );
+    const refineOn = isEditingSelectedPath(state, path?.architectChatId ?? null);
     refineButton.update({
       label: refineOn ? "Hide Architect" : "Edit selected path",
       variant: refineOn ? "secondary" : "outline",
@@ -883,7 +922,7 @@ export function mountPathHub(
     workspaceButton.update({ disabled: path === null });
     exportButton.update({ disabled: path === null });
     // Keep the Architect visible while there is no path yet: that is how one is made.
-    architectContainer.hidden = !architectOpen && summaries.length > 0;
+    architectContainer.hidden = !architectVisible(state, summaries.length);
     // With the Architect pane closed, the path roadmap owns the whole
     // section instead of an empty second grid column.
     body.classList.toggle("lp-hub-body-single", architectContainer.hidden);
@@ -895,20 +934,22 @@ export function mountPathHub(
     // The overview is the dashboard over existing paths; an empty hub keeps a
     // single empty state (the path pane's) instead of two identical messages.
     overviewContainer.hidden = summaries.length <= 1;
-    overview.render(summaries, selectedPathId);
+    overview.render(summaries, state.selectedPathId);
     managePathButton.update({ disabled: path === null });
     managePathHost.style.display = summaries.length === 1 ? "" : "none";
     renderPathView();
     renderInspector();
   }
 
-  function ensureSelection(): void {
+  /** Reconcile the inspector with the freshly loaded path: a node that no
+   * longer exists returns to the automatic first-node pick, and a cleared
+   * path never reopens a window the learner closed. */
+  function reconcileSelection(): void {
     if (!path) {
-      selectedNodeId = null;
+      reduce({ type: "pathCleared" });
       return;
     }
-    if (nodeById(path, selectedNodeId)) return;
-    selectedNodeId = nodeDeselected ? null : path.modules[0]?.nodes[0]?.id ?? null;
+    reduce({ type: "selectionReconciled", nodeExists: nodeById(path, currentNodeId()) !== null });
   }
 
   /** The workspace is a refetch-on-change surface like the path itself: the
@@ -929,29 +970,18 @@ export function mountPathHub(
     }
   }
 
-  /** Cold-start fallback only: a selected path's running chat wins; an
-   * unclaimed running draft is recovered only when it is the sole candidate.
-   * Multiple unclaimed runs are intentionally left alone rather than guessed. */
-  async function findColdStartConversation(token: number): Promise<PluginAgentSnapshot | null> {
+  /** Cold-start discovery input: every conversation still running on the
+   * backend. Which one (if any) is recovered is the reducer's decision. */
+  async function listRunningConversations(token: number): Promise<{ id: string }[] | null> {
     if (disposed || signal.aborted) return null;
     try {
       const result = await ctx.call<{ conversations: readonly PluginAgentSnapshot[] }>(
         "architect.list",
       );
       if (!live(token)) return null;
-      const running = (result.conversations ?? []).filter(
-        (candidate) => candidate.status === "running",
-      );
-      const selectedChatId = path?.architectChatId ?? null;
-      const selected = selectedChatId
-        ? running.find((candidate) => candidate.id === selectedChatId)
-        : undefined;
-      if (selected) return selected;
-      const claimed = new Set(summaries.flatMap((entry) =>
-        entry.architectChatId ? [entry.architectChatId] : [],
-      ));
-      const unclaimed = running.filter((candidate) => !claimed.has(candidate.id));
-      return unclaimed.length === 1 ? unclaimed[0]! : null;
+      return (result.conversations ?? [])
+        .filter((candidate) => candidate.status === "running")
+        .map((candidate) => ({ id: candidate.id }));
     } catch {
       return null;
     }
@@ -973,9 +1003,14 @@ export function mountPathHub(
     }
   }
 
-  function openChatDraft(draft: string): void {
-    architectOpen = true;
-    pane.startNew(draft);
+  /** Open a draft seeded by a top-bar navigation. The seed reaches the pane
+   * exactly once; a busy pane refuses and keeps what it shows. */
+  function navigateChatDraft(draft: string): void {
+    for (const effect of reduce({ type: "chatDraftNavigation", draft })) {
+      if (effect.type !== "startDraft") continue;
+      if (pane.startNew(effect.seed)) reduce({ type: "draftStarted", origin: "chat" });
+      else reduce({ type: "draftRefused" });
+    }
     renderHeader();
   }
 
@@ -984,12 +1019,9 @@ export function mountPathHub(
     const token = ++loadToken;
     // A top-bar navigation may have arrived before this mount finished loading.
     const target = consumePathHubTarget();
-    const architectDraft = target?.kind === "chat-draft" ? target.draft : undefined;
     if (target) beginInteraction();
     if (target?.kind === "node") {
-      nodeDeselected = false;
-      selectedPathId = target.pathId;
-      selectedNodeId = target.nodeId;
+      reduce({ type: "nodeNavigation", pathId: target.pathId, nodeId: target.nodeId });
     }
     try {
       const [listed, settingsResult] = await Promise.all([
@@ -1000,22 +1032,15 @@ export function mountPathHub(
       companionAttachmentImportEnabled = settingsResult.settings.companionAttachmentImportEnabled === true;
       workspacePane.setCompanionAttachmentImportEnabled(companionAttachmentImportEnabled);
       summaries = [...(listed.paths ?? [])];
-      if (createdPathId) {
-        const created = summaries.find((entry) => entry.id === createdPathId);
-        createdPathId = null;
-        if (created?.architectChatId && created.architectChatId === pane.conversationId()) {
-          selectedPathId = created.id;
-          selectedNodeId = null;
-          nodeDeselected = false;
-        }
-      }
-      if (!selectedPathId || !summaries.some((entry) => entry.id === selectedPathId)) {
-        selectedPathId = summaries[0]?.id ?? null;
-        if (target) selectedNodeId = null;
-      }
+      reduce({
+        type: "pathsListed",
+        summaries,
+        paneConversationId: pane.conversationId(),
+        navigated: target != null,
+      });
       let loaded: LearningPath | null = null;
-      if (selectedPathId) {
-        const result = await ctx.call<PathResult>("paths.get", { id: selectedPathId });
+      if (state.selectedPathId) {
+        const result = await ctx.call<PathResult>("paths.get", { id: state.selectedPathId });
         if (!live(token)) return;
         loaded = result.path;
       }
@@ -1027,9 +1052,8 @@ export function mountPathHub(
       } else {
         chatStatuses.clear();
         workspace = null;
-        workspaceWindowOpen = false;
       }
-      ensureSelection();
+      reconcileSelection();
       showError(null);
       renderAll();
 
@@ -1044,77 +1068,95 @@ export function mountPathHub(
       // An activation-scoped snapshot wins over backend discovery. It restores
       // even an idle or completed conversation, and preserves whether the
       // learner had left the pane open or hidden.
-      if (
-        restorationPending &&
-        !target &&
-        restoreState.conversationId &&
-        pane.conversationId() === null &&
-        !pane.isNewDraft()
-      ) {
-        const restoredId = restoreState.conversationId;
-        const restoredOpen = restoreState.architectOpen;
-        const restored = await pane.load(restoredId);
-        if (live(token) && restored && pane.conversationId() === restored.id) {
-          architectOpen = restoredOpen;
-          if (path && path.architectChatId === restored.id) autoLoadedPathId = path.id;
-          renderHeader();
+      for (const effect of reduce({
+        type: "mountRestoreStep",
+        restore: mountSeed(),
+        navigated: target != null,
+        pane: paneFacts(),
+        draftRestored: composerDraftRestored,
+      })) {
+        if (!live(token)) return;
+        if (effect.type === "loadConversation") {
+          const restored = await pane.load(effect.id);
+          if (live(token) && restored && pane.conversationId() === restored.id) {
+            reduce({
+              type: "conversationLoaded",
+              id: restored.id,
+              open: effect.open === "open" ? true : effect.open === "close" ? false : null,
+            });
+            renderHeader();
+          }
+        } else if (effect.type === "restoreDraft") {
+          if (restoreState.draft) {
+            pane.restoreDraft(restoreState.draft);
+            composerDraftRestored = true;
+          }
         }
       }
-      if (restorationPending && live(token) && restoreState.draft && !composerDraftRestored) {
-        pane.restoreDraft(restoreState.draft);
-        composerDraftRestored = true;
-      }
 
-      if (architectDraft !== undefined) {
-        architectOpen = pane.startNew(architectDraft) || architectOpen;
-        renderHeader();
-      }
+      if (target?.kind === "chat-draft") navigateChatDraft(target.draft);
 
       // Cold-start fallback only: no prior mount state exists, so rediscover a
       // selected path run or exactly one unclaimed run without guessing among
       // several independent new-path drafts.
-      if (coldStart && !target && pane.conversationId() === null && !pane.isNewDraft()) {
-        const running = await findColdStartConversation(token);
-        if (running && live(token) && pane.conversationId() === null && !pane.isNewDraft()) {
-          const recovered = await pane.load(running.id);
-          if (recovered && pane.conversationId() === recovered.id) {
-            architectOpen = true;
-            syncRestoreState();
-            renderHeader();
+      const probe = reduce({
+        type: "coldStartProbe",
+        coldStart,
+        navigated: target != null,
+        pane: paneFacts(),
+      });
+      if (probe.some((effect) => effect.type === "listRunningConversations")) {
+        const running = await listRunningConversations(token);
+        if (running && live(token)) {
+          for (const effect of reduce({
+            type: "coldStartCandidates",
+            running,
+            claimedChatIds: claimedChatIds(),
+            selectedPathChatId: path?.architectChatId ?? null,
+            pane: paneFacts(),
+          })) {
+            if (effect.type !== "loadConversation") continue;
+            const recovered = await pane.load(effect.id);
+            if (live(token) && recovered && pane.conversationId() === recovered.id) {
+              reduce({ type: "conversationLoaded", id: recovered.id, open: true });
+              renderHeader();
+            }
           }
         }
       }
 
       if (live(token)) {
-        restorationPending = false;
+        const settling = reduce({ type: "mountSettled" });
         appliedMountState = true;
-        syncRestoreState();
+        for (const effect of settling) if (effect.type === "syncRestore") syncRestoreState();
       }
 
       // Background refreshes sync the pane to the selected path's
       // conversation, but never steal a conversation no path claims: a
       // new-path run in progress keeps the screen until it saves (or the
       // learner explicitly switches).
-      const paneChat = pane.conversationId();
-      const paneClaimed =
-        paneChat === null || summaries.some((entry) => entry.architectChatId === paneChat);
-      if (
-        path?.architectChatId &&
-        paneClaimed &&
-        !pane.isNewDraft() &&
-        path.id !== autoLoadedPathId
-      ) {
-        autoLoadedPathId = path.id;
-        if (paneChat !== path.architectChatId) {
-          const loaded = await pane.load(path.architectChatId);
+      for (const effect of reduce({
+        type: "refreshSync",
+        pathId: path?.id ?? null,
+        pathChatId: path?.architectChatId ?? null,
+        claimedChatIds: claimedChatIds(),
+        pane: paneFacts(),
+      })) {
+        if (effect.type === "loadConversation") {
+          const loadedChat = await pane.load(effect.id);
           // A conversation that is still generating reopens the pane: the
           // transcript and the Abort control belong on screen.
-          if (live(token) && loaded?.status === "running") {
-            architectOpen = true;
+          if (live(token) && loadedChat) {
+            reduce({
+              type: "conversationLoaded",
+              id: effect.id,
+              open: loadedChat.status === "running" ? true : null,
+            });
           }
+        } else if (effect.type === "renderArchitect") {
+          // The conversation id drives the toggle label; repaint once it is in.
+          renderHeader();
         }
-        // The conversation id drives the toggle label; repaint once it is in.
-        renderHeader();
       }
     } catch (problem) {
       if (!live(token)) return;
@@ -1123,21 +1165,25 @@ export function mountPathHub(
   }
 
   async function selectPath(pathId: string): Promise<void> {
-    if (disposed || signal.aborted || pathId === selectedPathId) return;
+    if (disposed || signal.aborted || pathId === state.selectedPathId) return;
     beginInteraction();
-    selectedPathId = pathId;
-    selectedNodeId = null;
-    nodeDeselected = false;
-    workspaceWindowOpen = false;
-    inspectorTab = "details";
     // A new path is a new window: it opens on the details tab, and the new
     // path's ledger is one tab click away.
-    inspectorTab = "details";
+    reduce({ type: "selectPath", pathId });
     await refreshAll();
     // An explicit path selection takes precedence over an unsent new-path draft.
-    if (path?.id === pathId && path.architectChatId && pane.isNewDraft()) {
-      autoLoadedPathId = path.id;
-      await pane.load(path.architectChatId);
+    for (const effect of reduce({
+      type: "selectedPathLoaded",
+      pathId,
+      pathChatId: path?.id === pathId ? (path.architectChatId ?? null) : null,
+      paneIsNewDraft: pane.isNewDraft(),
+    })) {
+      if (effect.type !== "loadConversation") continue;
+      await pane.load(effect.id);
+      if (disposed || signal.aborted) return;
+      if (pane.conversationId() === effect.id) {
+        reduce({ type: "conversationLoaded", id: effect.id, open: null });
+      }
       // The conversation id drives the toggle label; repaint once it is in.
       renderHeader();
     }
@@ -1149,11 +1195,11 @@ export function mountPathHub(
     actionLabel: string,
   ): Promise<void> {
     const pathId = path?.id;
-    const nodeId = selectedNodeId;
+    const nodeId = currentNodeId();
     if (!pathId || !nodeId || disposed || signal.aborted) return;
     const sequence = (mutationSequences.get(pathId) ?? 0) + 1;
     mutationSequences.set(pathId, sequence);
-    const isCurrent = () => !disposed && !signal.aborted && selectedPathId === pathId && mutationSequences.get(pathId) === sequence;
+    const isCurrent = () => !disposed && !signal.aborted && state.selectedPathId === pathId && mutationSequences.get(pathId) === sequence;
     try {
       const result = await ctx.call<{ path: LearningPath; insertedNode?: PathNode | null }>(
         operation, { ...input, pathId, nodeId },
@@ -1165,12 +1211,11 @@ export function mountPathHub(
         if (!live(token) || !isCurrent()) return;
       }
       path = result.path;
-      if (result.insertedNode && selectedNodeId === nodeId) {
+      if (result.insertedNode) {
         // Focus the repair node only if the learner is still on the original node.
-        selectedNodeId = result.insertedNode.id;
-        nodeDeselected = false;
+        reduce({ type: "nodeMutated", previousNodeId: nodeId, insertedNodeId: result.insertedNode.id });
       }
-      ensureSelection();
+      reconcileSelection();
       showError(null);
       renderAll();
     } catch (problem) {
@@ -1194,24 +1239,24 @@ export function mountPathHub(
   async function discussPivot(pivot: PivotSuggestion, node: PathNode): Promise<void> {
     if (disposed || signal.aborted) return;
     beginInteraction();
-    architectOpen = true;
-    renderHeader();
     // A pivot belongs to this path: discuss it in the path's own Architect
     // conversation, not in an unsent new-path draft or another path's chat.
-    if (path?.architectChatId && pane.conversationId() !== path.architectChatId) {
-      await pane.load(path.architectChatId);
-      if (disposed || signal.aborted) return;
-      // The conversation id drives the toggle label; repaint once it is in.
-      renderHeader();
+    for (const effect of reduce({ type: "discussPivot", pathChatId: path?.architectChatId ?? null })) {
+      if (effect.type !== "loadConversation") continue;
+      await pane.load(effect.id);
+      if (disposed || signal.aborted || pane.conversationId() !== effect.id) return;
+      reduce({ type: "conversationLoaded", id: effect.id, open: null });
     }
+    renderHeader();
     await pane.discuss(pivotDiscussionPrompt(pivot, node));
   }
 
   async function startChildSession(kind: ChildSessionKind): Promise<void> {
-    if (disposed || signal.aborted || startingSession || !path || !selectedNodeId) return;
+    const nodeId = currentNodeId();
+    if (disposed || signal.aborted || startingSession || !path || !nodeId) return;
     startingSession = true;
     try {
-      await launcher.start({ pathId: path.id, nodeId: selectedNodeId, kind });
+      await launcher.start({ pathId: path.id, nodeId, kind });
       if (disposed || signal.aborted) return;
       await refreshAll();
     } catch (problem) {
@@ -1225,8 +1270,9 @@ export function mountPathHub(
   }
 
   function openLinkExisting(): void {
-    if (disposed || signal.aborted || !path || !selectedNodeId) return;
-    const node = nodeById(path, selectedNodeId);
+    const nodeId = currentNodeId();
+    if (disposed || signal.aborted || !path || !nodeId) return;
+    const node = nodeById(path, nodeId);
     if (!node) return;
     openLinkExistingSessionDialog(ctx, {
       launcher,
@@ -1406,7 +1452,11 @@ export function mountPathHub(
         // selected path's conversation. Render only after the draft is open,
         // or the label still reads the conversation startNew cleared.
         beginInteraction();
-        if (pane.startNew()) architectOpen = true;
+        for (const effect of reduce({ type: "newPath" })) {
+          if (effect.type !== "startDraft") continue;
+          if (pane.startNew()) reduce({ type: "draftStarted", origin: "new" });
+          else reduce({ type: "draftRefused" });
+        }
         renderHeader();
       },
     },
@@ -1422,22 +1472,16 @@ export function mountPathHub(
       size: "sm",
       onClick: async () => {
         if (signal.aborted || disposed) return;
-        // The selected path's Architect conversation is already visible: hide it.
-        if (architectOpen && path?.architectChatId === pane.conversationId()) {
-          beginInteraction();
-          architectOpen = false;
-          renderHeader();
-          return;
-        }
         beginInteraction();
-        architectOpen = true;
-        renderHeader();
-        // Editing always means the selected path's conversation, even over
-        // an unsent draft or a new-path run in progress.
-        if (path?.architectChatId) {
-          if (pane.conversationId() !== path.architectChatId) await pane.load(path.architectChatId);
-        } else {
-          if (!pane.startNew()) architectOpen = false;
+        for (const effect of reduce({ type: "editSelected", pathChatId: path?.architectChatId ?? null })) {
+          if (effect.type === "loadConversation") {
+            await pane.load(effect.id);
+            if (disposed || signal.aborted || pane.conversationId() !== effect.id) return;
+            reduce({ type: "conversationLoaded", id: effect.id, open: null });
+          } else if (effect.type === "startDraft") {
+            if (pane.startNew()) reduce({ type: "draftStarted", origin: "new" });
+            else reduce({ type: "hideArchitect" });
+          }
         }
         // The conversation id drives the toggle label; repaint once it is in.
         renderHeader();
@@ -1457,10 +1501,7 @@ export function mountPathHub(
       onClick: () => {
         if (signal.aborted || disposed || !path) return;
         beginInteraction();
-        selectedNodeId = null;
-        nodeDeselected = true;
-        workspaceWindowOpen = true;
-        inspectorTab = "workspace";
+        reduce({ type: "inspectorWorkspaceOpened" });
         applySelection();
         renderInspector();
       },
@@ -1477,8 +1518,8 @@ export function mountPathHub(
       variant: "outline",
       size: "sm",
       onClick: () => {
-        if (signal.aborted || disposed || !selectedPathId) return;
-        overview.editPath(selectedPathId);
+        if (signal.aborted || disposed || !state.selectedPathId) return;
+        overview.editPath(state.selectedPathId);
       },
     },
     { signal },
@@ -1549,7 +1590,6 @@ export function mountPathHub(
       iconOnly: true,
       onClick: () => {
         if (signal.aborted || disposed) return;
-        workspaceWindowOpen = false;
         selectNode(null);
       },
     },
@@ -1566,7 +1606,9 @@ export function mountPathHub(
     if (signal.aborted || disposed) return;
     if (event.topic === EVENT_PATHS_CHANGED) {
       const data = readNotificationData(event.data);
-      if (data && data.created === true && typeof data.id === "string") createdPathId = data.id;
+      if (data && data.created === true && typeof data.id === "string") {
+        reduce({ type: "pathCreatedNotification", id: data.id });
+      }
       void refreshAll();
       return;
     }
@@ -1586,20 +1628,16 @@ export function mountPathHub(
     if (signal.aborted || disposed) return;
     consumePathHubTarget();
     if (target.kind === "chat-draft") {
-      openChatDraft(target.draft);
+      beginInteraction();
+      navigateChatDraft(target.draft);
       return;
     }
-    nodeDeselected = false;
-    workspaceWindowOpen = false;
-    inspectorTab = "details";
+    beginInteraction();
+    reduce({ type: "nodeNavigation", pathId: target.pathId, nodeId: target.nodeId });
     if (path?.id === target.pathId) {
-      selectedPathId = target.pathId;
-      selectedNodeId = target.nodeId;
       renderAll();
       return;
     }
-    selectedPathId = target.pathId;
-    selectedNodeId = target.nodeId;
     void refreshAll();
   });
 
@@ -1612,7 +1650,6 @@ export function mountPathHub(
 
   const onInspectorKeydown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape" || inspectorContainer.hidden || signal.aborted || disposed) return;
-    workspaceWindowOpen = false;
     selectNode(null);
   };
   document.addEventListener("keydown", onInspectorKeydown, { signal });
@@ -1651,6 +1688,7 @@ export function mountPathHub(
   };
   signal.addEventListener("abort", onAbort, { once: true });
 
+  reduce({ type: "mountRestore", restore: mountSeed() });
   void refreshAll();
 
   return () => {

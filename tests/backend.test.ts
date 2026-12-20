@@ -610,11 +610,23 @@ test("aborting an idle Architect conversation does not interrupt a different run
   const h = host(t);
   const idleId = await createConversation(h);
   const runningId = await createConversation(h);
+  const source = await h.call<{ reference: { sourceId: string } }>("sources.save", {
+    name: "running-only.md",
+    markdown: "Running Architect source.",
+    conversationId: runningId,
+  });
   await h.call("architect.send", { id: runningId, text: "Design a path", requestId: "req-running" });
 
   const result = await h.call<{ conversation: { id: string; status: string } }>("architect.abort", { id: idleId });
   assert.equal(result.conversation.id, idleId);
   assert.equal(h.records.get(runningId)?.status, "running");
+  const sourceTool = h.definitions.get(ARCHITECT_DEFINITION_ID)?.tools?.find((tool) => tool.name === "list_uploaded_sources");
+  const execute = sourceTool?.execute;
+  if (!execute) throw new Error("Missing list_uploaded_sources tool.");
+  const listed = await execute("source-scope", {}, h.controller.signal);
+  if (!listed) throw new Error("list_uploaded_sources returned no result.");
+  const sources = (listed.details as { sources: { sourceId: string }[] } | undefined)?.sources ?? [];
+  assert.deepEqual(sources.map((entry) => entry.sourceId), [source.reference.sourceId]);
 });
 
 test("a settings model change waits for the running Architect conversation instead of cancelling it", async (t) => {

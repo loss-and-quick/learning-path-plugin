@@ -94,6 +94,10 @@ export interface NodeSummary {
     readonly chapter?: string;
     readonly section?: string;
     readonly pages?: string;
+    /** Uploaded spine source this anchor points into, when linked. */
+    readonly sourceId?: string;
+    /** UTF-16 window into that source's converted Markdown; not a PDF page. */
+    readonly locator?: { readonly offset: number; readonly length?: number };
   };
   readonly unresolvedErrorCount: number;
   readonly pendingPivotCount: number;

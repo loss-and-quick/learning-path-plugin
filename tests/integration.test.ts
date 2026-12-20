@@ -293,3 +293,40 @@ test("drops workspace links to nodes the path no longer has, like the store", (t
   // It is not reported as linked to the removed node.
   assert.deepEqual(integration.listWorkspaceItems(PATH_ID, { nodeId: "n-contrast" }), []);
 });
+
+test("node anchors pass their optional source link and locator through unchanged", (t) => {
+  const dir = directory(t);
+  const store = openLearningPathStore(dir);
+  const source = store.saveSource({ name: "anchored.md", markdown: "0123456789" });
+  const base = makePath();
+  const node = base.modules[0]!.nodes[0]!;
+  store.savePath({
+    ...base,
+    sourceSpine: { mode: "uploaded", sources: [source.reference] },
+    modules: base.modules.map((module) => ({
+      ...module,
+      nodes: module.nodes.map((candidate) =>
+        candidate.id === node.id
+          ? {
+              ...candidate,
+              sourceAnchor: {
+                reference: "anchored.md",
+                sourceId: source.reference.sourceId,
+                locator: { offset: 2, length: 3 },
+              },
+            }
+          : candidate,
+      ),
+    })),
+  });
+  const integration = createFileStoreIntegration({ dataDirectory: dir });
+  const detail = integration.getNode(PATH_ID, node.id);
+  assert.ok(detail);
+  assert.deepEqual(detail!.sourceAnchor, {
+    reference: "anchored.md",
+    sourceId: source.reference.sourceId,
+    locator: { offset: 2, length: 3 },
+  });
+  const listed = integration.listNodes(PATH_ID)?.find((candidate) => candidate.id === node.id);
+  assert.deepEqual(listed?.sourceAnchor, detail!.sourceAnchor);
+});

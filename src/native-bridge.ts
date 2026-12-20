@@ -49,6 +49,7 @@ import {
 } from "./session-links.ts";
 import type { LearningPathStore } from "./store.ts";
 import { childAccess, normalizeSourceId } from "./source-access.ts";
+import type { ChildAccess } from "./source-access.ts";
 import { CHILD_PIVOT_TYPES } from "./tool-names.ts";
 
 export const NATIVE_AGENTS: readonly PluginAgentKind[] = ["prober", "teacher", "practice"];
@@ -194,6 +195,58 @@ function nodeSummary(path: LearningPath, node: PathNode): JsonRecord {
   };
 }
 
+/** Structured machine locator for the brief details; absent without a source link. */
+function sourceLocationFor(
+  node: PathNode,
+): { sourceId: string; offset?: number; length?: number } | undefined {
+  const { sourceId, locator } = node.sourceAnchor;
+  if (sourceId === undefined) return undefined;
+  return {
+    sourceId: normalizeSourceId(sourceId),
+    ...(locator === undefined
+      ? {}
+      : {
+          offset: locator.offset,
+          ...(locator.length === undefined ? {} : { length: locator.length }),
+        }),
+  };
+}
+
+/** The exact bounded read that serves the anchored window, resolved through
+ * childAccess exactly like the read tool. A stale or foreign source gets an
+ * explicit unavailable line: never another source's content. */
+function sourceLocatorBriefLines(
+  node: PathNode,
+  access: ChildAccess,
+  store: LearningPathStore,
+): string[] {
+  const { sourceId, locator } = node.sourceAnchor;
+  if (sourceId === undefined) return [];
+  const normalized = normalizeSourceId(sourceId);
+  if (!access.readableById.has(normalized)) {
+    return [
+      "## Source locator",
+      `Uploaded source ${normalized} is not readable in this session; do not substitute another source.`,
+    ];
+  }
+  if (store.readSource(normalized) === null) {
+    return [
+      "## Source locator",
+      `Uploaded source ${normalized} has no readable content in this session; report that instead of substituting another source.`,
+    ];
+  }
+  const offset = locator?.offset ?? 0;
+  const limit = Math.min(
+    Math.max(locator?.length ?? DEFAULT_WORKSPACE_CHUNK_CHARS, 1),
+    MAX_WORKSPACE_CHUNK_CHARS,
+  );
+  return [
+    "## Source locator",
+    `Read the anchored window with learning_path_read_workspace_item({itemId: "${normalized}", offset: ${offset}, limit: ${limit}}).`,
+    "Offsets are UTF-16 code units into the converted Markdown, not PDF page numbers.",
+  ];
+}
+
 function briefTool(
   ctx: PluginBackendContext,
   store: LearningPathStore,
@@ -218,12 +271,13 @@ function briefTool(
       }
       const { path, node, kind } = located;
       const settings = store.settings();
+      const workspace = store.workspace(path.id);
       const brief = buildChildSessionBrief({
         path,
         nodeId: node.id,
         kind,
         settings,
-        workspace: store.workspace(path.id),
+        workspace,
         ...(agent !== "prober" && kindMatchesAgent(kind, agent) && settings.graphContextEnabled === true
           ? { graphPropositions: readGraphPropositions(ctx), currentChatId: chatId }
           : {}),
@@ -243,10 +297,13 @@ function briefTool(
       const mapRevisitLines = mapRevisitBriefFor(kind, node.type, brief.artifact, mapRevisitEnabled, savedMaps);
       const catalog = artifactCatalogEntry(brief.artifact.type);
       const anchor = formatSourceAnchor(node.sourceAnchor);
+      const sourceLocation = sourceLocationFor(node);
+      const locatorLines = sourceLocatorBriefLines(node, childAccess(path, node.id, workspace), store);
       const details = {
         ...nodeSummary(path, node),
         kind,
         sourceAnchor: anchor,
+        ...(sourceLocation === undefined ? {} : { sourceLocation }),
         artifact: {
           type: brief.artifact.type,
           label: catalog.label,
@@ -269,7 +326,10 @@ function briefTool(
         })),
         unresolvedErrors: node.errors.filter((entry) => !entry.resolved).length,
       };
-      return textResult(details, [brief.text, ...mapRevisitLines].filter(Boolean).join("\n\n"));
+      return textResult(
+        details,
+        [brief.text, ...locatorLines, ...mapRevisitLines].filter(Boolean).join("\n\n"),
+      );
     },
   };
 }

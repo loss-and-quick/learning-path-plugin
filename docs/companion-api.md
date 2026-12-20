@@ -44,6 +44,8 @@ const integration = createFileStoreIntegration({
 });
 ```
 
+`NodeSummary.sourceAnchor` is the persisted anchor: a human `reference` with optional `chapter`, `section` and `pages`, and, when the node is tied to an uploaded spine source, `sourceId` plus an optional `locator` (`offset`, optional `length`). Locator offsets are UTF-16 code units into that source's converted Markdown, matching the plugin's chunk readers - they are not PDF page numbers, and the source file body stays outside this contract.
+
 ## Guarantees
 
 - **Read-only.** The reader never opens `openLearningPathStore` (it owns

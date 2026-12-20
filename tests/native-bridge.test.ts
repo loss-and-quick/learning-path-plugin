@@ -627,6 +627,79 @@ test("linked child sessions can read path-spine uploads but not unrelated source
   }
 });
 
+test("a node anchor with a source locator reaches the brief as exact read arguments and a structured detail", async () => {
+  const directory = temporaryDirectory();
+  const store = openLearningPathStore(directory);
+  const markdown = "# Chapter one\n\nAlpha beta gamma delta epsilon.";
+  const source = store.saveSource({ name: "anchored.md", markdown });
+  const initial = makePath();
+  const anchored = initial.modules[0]!.nodes[0]!;
+  store.savePath({
+    ...initial,
+    sourceSpine: { mode: "uploaded", sources: [source.reference] },
+    modules: initial.modules.map((module) => ({
+      ...module,
+      nodes: module.nodes.map((node) =>
+        node.id === anchored.id
+          ? {
+              ...node,
+              sourceAnchor: {
+                reference: "anchored.md",
+                sourceId: source.reference.sourceId,
+                locator: { offset: 14, length: 11 },
+              },
+            }
+          : node,
+      ),
+    })),
+  });
+  const host = createHost({ dataDirectory: directory, chats: [chat("chat-anchor")] });
+  try {
+    await host.call("sessions.link", {
+      pathId: "path-linear-algebra",
+      nodeId: anchored.id,
+      chatId: "chat-anchor",
+      kind: "teaching",
+    });
+    const tools = host.nativeTools("chat-anchor", "teacher");
+    const brief = await runTool(tools, "learning_path_get_brief", {});
+    assert.deepEqual(brief.details.sourceLocation, {
+      sourceId: source.reference.sourceId,
+      offset: 14,
+      length: 11,
+    });
+    assert.ok(
+      brief.text.includes(
+        `learning_path_read_workspace_item({itemId: "${source.reference.sourceId}", offset: 14, limit: 11})`,
+      ),
+    );
+    assert.match(brief.text, /not PDF page numbers/);
+
+    const window = await runTool(tools, "learning_path_read_workspace_item", {
+      itemId: source.reference.sourceId,
+      offset: 14,
+      limit: 11,
+    });
+    assert.equal(window.isError, false);
+    assert.equal(window.details.text, markdown.slice(14, 25));
+
+    // Content disappearing behind a still-referenced source is reported, never replaced.
+    store.removeSource(source.reference.sourceId);
+    const stale = await runTool(tools, "learning_path_get_brief", {});
+    assert.match(stale.text, /has no readable content in this session/);
+    assert.match(stale.text, /do not substitute another source|instead of substituting another source/);
+    const unreadable = await runTool(tools, "learning_path_read_workspace_item", {
+      itemId: source.reference.sourceId,
+      offset: 14,
+      limit: 11,
+    });
+    assert.equal(unreadable.isError, true);
+    assert.match(unreadable.text, /has no readable content/);
+  } finally {
+    close(host, directory);
+  }
+});
+
 test("the workspace read tool reads source items from the library, and stops for unlinked chats", async () => {
   const directory = temporaryDirectory();
   const store = openLearningPathStore(directory);

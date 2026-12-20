@@ -15,7 +15,7 @@ import {
   exportLearningPathAsMarkdown,
   triggerBrowserDownload,
 } from "../src/export.ts";
-import { ITEM_ID, ITEM_ID_2, makeItem, makePath } from "./fixtures.ts";
+import { AT, ITEM_ID, ITEM_ID_2, UUID, makeItem, makePath } from "./fixtures.ts";
 import type { WorkspaceExportItem } from "../src/export.ts";
 
 function withLearnerNotes(path: LearningPath): LearningPath {
@@ -45,6 +45,40 @@ test("JSON export is pretty, validated and round-trips through the domain parser
   assert.ok(json.endsWith("\n"));
   assert.match(json, /^\{\n  "id": "path-linear-algebra",/);
   assert.deepEqual(parseLearningPath(JSON.parse(json)), parseLearningPath(path));
+});
+
+test("anchor source links survive the JSON round-trip and appear in Markdown", () => {
+  const base = makePath();
+  const node = base.modules[0]!.nodes[0]!;
+  const path: LearningPath = {
+    ...base,
+    sourceSpine: {
+      mode: "uploaded",
+      sources: [{ sourceId: UUID, name: "anchored.md", uploadedAt: AT }],
+    },
+    modules: base.modules.map((module) => ({
+      ...module,
+      nodes: module.nodes.map((candidate) =>
+        candidate.id === node.id
+          ? {
+              ...candidate,
+              sourceAnchor: {
+                reference: "anchored.md",
+                sourceId: UUID,
+                locator: { offset: 2, length: 3 },
+              },
+            }
+          : candidate,
+      ),
+    })),
+  };
+  const roundTripped = parseLearningPath(JSON.parse(exportLearningPathAsJson(path)));
+  const anchor = roundTripped.modules[0]!.nodes[0]!.sourceAnchor;
+  assert.equal(anchor.sourceId, UUID);
+  assert.deepEqual(anchor.locator, { offset: 2, length: 3 });
+  assert.ok(
+    exportLearningPathAsMarkdown(path).includes(`anchored.md [source ${UUID}, offset 2, length 3]`),
+  );
 });
 
 test("Markdown export renders the full path without losing learner state", () => {

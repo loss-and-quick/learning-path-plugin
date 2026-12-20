@@ -15,7 +15,7 @@ import {
   microPrimingHookFor,
   resolveNodeArtifact,
 } from "../src/framework.ts";
-import { ITEM_ID, ITEM_ID_2, ITEM_ID_3, makeItem, makeManifest, makePath } from "./fixtures.ts";
+import { AT, ITEM_ID, ITEM_ID_2, ITEM_ID_3, UUID, makeItem, makeManifest, makePath } from "./fixtures.ts";
 
 /** FRAMEWORK.md principle 7: no pacing, calendar or gamified pressure language. */
 const PACING =
@@ -53,6 +53,8 @@ test("the Architect prompt enforces every framework rule", () => {
   assert.match(prompt, /contents\/table of contents, chapter headings/);
   assert.match(prompt, /Do not read the whole book/);
   assert.match(prompt, /Never invent chapter numbers/);
+  assert.match(prompt, /never invent a locator/);
+  assert.match(prompt, /never present it as a PDF page number/);
   assert.match(prompt, /Hard exclusions/);
   assert.match(prompt, /Never prescribe fixed study allotments/);
   assert.doesNotMatch(prompt, PACING);
@@ -155,6 +157,32 @@ test("a child brief carries the anchor, pre-reading, priming, interleaving and w
   assert.ok(brief.text.includes(ARTIFACT_CATALOG.find((entry) => entry.type === "retrieval_cue")!.justification));
   assert.match(brief.text, /there is no gate and no priming requirement/);
   assert.doesNotMatch(brief.text, PACING);
+});
+
+test("a child brief shows a machine source locator and says it is converted-text, not a page", () => {
+  const base = makePath();
+  const node = base.modules[0]!.nodes[0]!;
+  const path = {
+    ...base,
+    sourceSpine: {
+      mode: "uploaded" as const,
+      sources: [{ sourceId: UUID, name: "notes.md", uploadedAt: AT }],
+    },
+    modules: base.modules.map((module) => ({
+      ...module,
+      nodes: module.nodes.map((candidate) =>
+        candidate.id === node.id
+          ? {
+              ...candidate,
+              sourceAnchor: { reference: "notes.md", sourceId: UUID, locator: { offset: 12, length: 34 } },
+            }
+          : candidate,
+      ),
+    })),
+  };
+  const brief = buildChildSessionBrief({ path, nodeId: node.id, kind: "teaching" });
+  assert.ok(brief.text.includes(`Anchor: notes.md [source ${UUID}, offset 12, length 34]`));
+  assert.match(brief.text, /UTF-16 window into that uploaded source's converted Markdown, not a PDF page/);
 });
 
 test("light pre-reading and a node artifact override reach the brief with their justification", () => {

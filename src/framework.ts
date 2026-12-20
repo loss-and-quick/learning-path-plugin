@@ -134,7 +134,7 @@ const refinementLines = (path: LearningPath): string => {
     `Current shape: ${path.modules.length} module(s), ${nodes.length} node(s), node types present: ${
       present.length === 0 ? "none yet" : present.join(", ")
     }.`,
-    "Call get_learning_path for the current ids before saving. Keep existing ids, titles and source anchors stable unless the learner asks for a change or the source demands a correction.",
+    "Call get_learning_path for the current ids before saving. Keep existing ids, titles and source anchors stable unless the learner asks for a change or the source demands a correction; echo an existing anchor's sourceId and locator unchanged when you are not changing that anchor.",
     "Refinement is additive and explicit: never silently reorder, delete or rename existing nodes.",
   ].join("\n");
 };
@@ -165,6 +165,7 @@ export function buildArchitectSystemPrompt(options: ArchitectPromptOptions = {})
       '- "uploaded": the learner\'s uploaded corpus. Use list_uploaded_sources for real sourceIds. For initial path design, read the converted document\'s contents/table of contents, chapter headings and brief introductions via bounded chunks; combine that structure with your subject knowledge to build the outline. Do not read the whole book or demand full chapter text before drafting. Align concepts and nodes to actual chapters so the learner can read a chapter then drill down with an agent. Read deeper only when an ambiguous heading needs clarification. Add canonical supplements only to patch genuine gaps.',
       "Every node needs a sourceAnchor naming the reference and a chapter or section when verified. Use the granularity the source itself provides; if not verified, anchor to the reference title and topic instead of inventing a location.",
       "Never invent chapter numbers, page ranges, authors or editions. For canonical references chosen from memory, avoid exact locations unless confident; offer to refine anchors when a contents list is available.",
+      "Anchors may be resolvable, not just descriptive: sourceAnchor.sourceId is the UUID of an uploaded source that actually appears in sourceSpine or list_uploaded_sources, and sourceAnchor.locator is {offset, length} in UTF-16 code units into that source's converted Markdown. Use only real listed source IDs and offsets you observed in read_uploaded_source_chunk output (chunkStart/chunkEnd/nextOffset); never invent a locator, and never present it as a PDF page number.",
       "Keep notation and naming consistent with the spine; never mix two competing notational systems inside one module without an explicit contrast node.",
     ].join("\n"),
 
@@ -230,7 +231,7 @@ export function buildArchitectSystemPrompt(options: ArchitectPromptOptions = {})
 
     [
       "## Output contract",
-      "Call save_learning_path with a draft object containing title, goal, sourceSpine and modules. Each module needs a title and nodes; each node needs type, title, goal and a sourceAnchor OBJECT with a reference title and optionally chapter, section or pages.",
+      "Call save_learning_path with a draft object containing title, goal, sourceSpine and modules. Each module needs a title and nodes; each node needs type, title, goal and a sourceAnchor OBJECT with a reference title and optionally chapter, section or pages. When the anchor is tied to an uploaded source, add sourceId and optionally locator {offset, length} from an observed chunk read.",
       "For a new path, omit path/module/node ids, timestamps, progression, interleavesNodeIds, childSessions, errors and pivotSuggestions. The server fills those in, including links to preceding nodes. An example new node: {\"type\":\"concept\",\"title\":\"Hash functions\",\"goal\":\"Explain why hashes appear irregular\",\"sourceAnchor\":{\"reference\":\"The Book of Shaders\",\"chapter\":\"Random\"}}.",
       "For refinement, first call get_learning_path to read the current outline with its path, module and node ids, then save the full outline including every existing id. Learner state on existing nodes (progression, child sessions, errors, pivots) is always preserved by the server. Do not invent ids for an existing path.",
       "For an outline with several nodes, prefer save_learning_path_json: supply the entire draft as one valid JSON string in draftJson. For small drafts, save_learning_path accepts structured arguments. If nested modules are serialized as a string or a tool call fails to parse, switch to save_learning_path_json; do not retry hand-written XML/DSML tags. Never print tool-call tags or JSON code blocks in the conversation. If validation fails, correct the indicated field before retrying.",
@@ -439,6 +440,11 @@ export function buildChildSessionBrief(input: ChildSessionBriefInput): ChildSess
     "## Source anchor",
     `Spine: ${formatSourceSpine(path.sourceSpine)}`,
     `Anchor: ${anchor}`,
+    ...(node.sourceAnchor.sourceId === undefined
+      ? []
+      : [
+          "The bracketed locator is a UTF-16 window into that uploaded source's converted Markdown, not a PDF page: read it in bounded chunks before quoting, and never substitute another source.",
+        ]),
     "Stay inside this anchor and this spine's notation; do not substitute a different curriculum.",
     "",
     "## Light pre-reading (self-directed, optional)",

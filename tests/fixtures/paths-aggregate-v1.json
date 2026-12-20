@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "revision": 4,
+  "paths": [
+    {
+      "id": "path-linear-algebra",
+      "title": "Linear algebra from canon",
+      "goal": "Build durable linear-algebra understanding.",
+      "createdAt": "2026-01-31T09:30:00.000Z",
+      "updatedAt": "2026-01-31T09:30:00.000Z",
+      "sourceSpine": {
+        "mode": "canonical",
+        "references": [
+          {
+            "title": "OSTEP",
+            "author": "Arpaci-Dusseau",
+            "edition": "1.0",
+            "kind": "textbook"
+          }
+        ]
+      },
+      "modules": [
+        {
+          "id": "module-structure",
+          "title": "Structure first",
+          "nodes": [
+            {
+              "id": "n-holistic",
+              "type": "holistic",
+              "title": "Node n-holistic",
+              "goal": "Understand n-holistic from first principles.",
+              "sourceAnchor": {
+                "reference": "OSTEP",
+                "chapter": "26",
+                "section": "27.1",
+                "pages": "301-320"
+              },
+              "interleavesNodeIds": [],
+              "progression": "consolidated",
+              "childSessions": [],
+              "errors": [
+                {
+                  "id": "err-holistic",
+                  "category": "misconception",
+                  "summary": "Assumes the map is the proof.",
+                  "resolved": true,
+                  "createdAt": "2026-01-31T09:30:00.000Z",
+                  "resolvedAt": "2026-01-31T09:30:00.000Z"
+                }
+              ],
+              "pivotSuggestions": [],
+              "lightPreReading": "Skim the module overview and the running example."
+            },
+            {
+              "id": "n-concept",
+              "type": "concept",
+              "title": "Node n-concept",
+              "goal": "Understand n-concept from first principles.",
+              "sourceAnchor": {
+                "reference": "OSTEP",
+                "chapter": "26",
+                "section": "27.1",
+                "pages": "301-320"
+              },
+              "interleavesNodeIds": [
+                "n-holistic"
+              ],
+              "progression": "in_progress",
+              "childSessions": [
+                {
+                  "chatId": "chat-1",
+                  "kind": "teaching",
+                  "createdAt": "2026-01-31T09:30:00.000Z",
+                  "label": "First teaching chat"
+                }
+              ],
+              "errors": [],
+              "pivotSuggestions": [],
+              "lightPreReading": "Skim the module overview and the running example.",
+              "artifactConfig": {
+                "type": "micro_code",
+                "instructions": "Write the smallest failing interpreter."
+              }
+            },
+            {
+              "id": "n-skill",
+              "type": "skill",
+              "title": "Node n-skill",
+              "goal": "Understand n-skill from first principles.",
+              "sourceAnchor": {
+                "reference": "OSTEP",
+                "chapter": "26",
+                "section": "27.1",
+                "pages": "301-320"
+              },
+              "interleavesNodeIds": [
+                "n-concept"
+              ],
+              "progression": "unstarted",
+              "childSessions": [],
+              "errors": [
+                {
+                  "id": "err-skill",
+                  "category": "procedural_slip",
+                  "summary": "Drops a sign while expanding.",
+                  "resolved": false,
+                  "createdAt": "2026-01-31T09:30:00.000Z",
+                  "sessionChatId": "chat-1"
+                }
+              ],
+              "pivotSuggestions": [
+                {
+                  "id": "pivot-skill",
+                  "status": "pending",
+                  "proposalType": "skill",
+                  "title": "Add a sign-tracking drill",
+                  "rationale": "Mechanics keep slipping while the idea is understood.",
+                  "createdAt": "2026-01-31T09:30:00.000Z"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "module-synthesis",
+          "title": "Synthesis",
+          "nodes": [
+            {
+              "id": "n-contrast",
+              "type": "contrast",
+              "title": "Node n-contrast",
+              "goal": "Understand n-contrast from first principles.",
+              "sourceAnchor": {
+                "reference": "OSTEP",
+                "chapter": "26",
+                "section": "27.1",
+                "pages": "301-320"
+              },
+              "interleavesNodeIds": [
+                "n-concept",
+                "n-skill"
+              ],
+              "progression": "unstarted",
+              "childSessions": [],
+              "errors": [],
+              "pivotSuggestions": []
+            },
+            {
+              "id": "n-checkpoint",
+              "type": "checkpoint",
+              "title": "Node n-checkpoint",
+              "goal": "Understand n-checkpoint from first principles.",
+              "sourceAnchor": {
+                "reference": "OSTEP",
+                "chapter": "26",
+                "section": "27.1",
+                "pages": "301-320"
+              },
+              "interleavesNodeIds": [
+                "n-holistic",
+                "n-contrast"
+              ],
+              "progression": "unstarted",
+              "childSessions": [],
+              "errors": [],
+              "pivotSuggestions": []
+            },
+            {
+              "id": "n-bridge",
+              "type": "bridge",
+              "title": "Node n-bridge",
+              "goal": "Understand n-bridge from first principles.",
+              "sourceAnchor": {
+                "reference": "OSTEP",
+                "chapter": "26",
+                "section": "27.1",
+                "pages": "301-320"
+              },
+              "interleavesNodeIds": [
+                "n-skill"
+              ],
+              "progression": "in_progress",
+              "childSessions": [],
+              "errors": [],
+              "pivotSuggestions": [
+                {
+                  "id": "pivot-bridge",
+                  "status": "dismissed",
+                  "proposalType": "bridge",
+                  "title": "Repair matrix multiplication",
+                  "rationale": "Prerequisite gap surfaced in practice.",
+                  "createdAt": "2026-01-31T09:30:00.000Z",
+                  "resolvedAt": "2026-01-31T09:30:00.000Z"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "artifactDefault": "retrieval_cue",
+      "architectChatId": "chat-architect"
+    }
+  ]
+}

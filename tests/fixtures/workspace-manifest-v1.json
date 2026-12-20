@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "pathId": "path-linear-algebra",
+  "updatedAt": "2026-01-31T09:30:00.000Z",
+  "items": [
+    {
+      "id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+      "kind": "note",
+      "title": "Feynman notes on vector spaces",
+      "addedAt": "2026-01-31T09:30:00.000Z",
+      "addedBy": "learner",
+      "links": [],
+      "futureItemField": "dropped"
+    }
+  ]
+}

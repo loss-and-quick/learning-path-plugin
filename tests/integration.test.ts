@@ -197,6 +197,31 @@ test("a newer store schema fails loud as unsupportedVersion", (t) => {
   });
 });
 
+test("path records with a bad revision or a mismatched filename are corrupt", (t) => {
+  const dir = directory(t);
+  populatedStore(dir);
+  const filename = path.join(dir, PATHS_DIRECTORY, `${PATH_ID}.json`);
+  const envelope = JSON.parse(fs.readFileSync(filename, "utf8"));
+  const integration = createFileStoreIntegration({ dataDirectory: dir });
+
+  envelope.revision = -1;
+  fs.writeFileSync(filename, JSON.stringify(envelope));
+  assert.throws(() => integration.getPath(PATH_ID), (error: unknown) => {
+    assert.ok(error instanceof IntegrationError);
+    assert.equal(error.code, "corruptRecord");
+    return true;
+  });
+
+  envelope.revision = 1;
+  envelope.path = { ...envelope.path, id: "path-other" };
+  fs.writeFileSync(filename, JSON.stringify(envelope));
+  assert.throws(() => integration.getPath(PATH_ID), (error: unknown) => {
+    assert.ok(error instanceof IntegrationError);
+    assert.equal(error.code, "corruptRecord");
+    return true;
+  });
+});
+
 test("corrupt records fail loud, and unknown paths read as null", (t) => {
   const dir = directory(t);
   populatedStore(dir);

@@ -15,13 +15,13 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import type { JsonRecord } from "../domain.ts";
+import type { FormatIssue } from "../store-format.ts";
 import {
-  DomainValidationError,
-  defaultArtifactFor,
-  parseWorkspaceManifest,
-  validateLearningPath,
-} from "../domain.ts";
+  decodePathRecord,
+  decodeWorkspaceManifest,
+  pathRecordFilenameIssue,
+} from "../store-format.ts";
+import { defaultArtifactFor } from "../domain.ts";
 import type { LearningPath, PathNode, WorkspaceItem, WorkspaceManifest } from "../domain.ts";
 import {
   IntegrationError,
@@ -102,24 +102,28 @@ function readJsonFile(filename: string): unknown | undefined {
   }
 }
 
-/** Every store document carries `schemaVersion`; only the declared one is
- * supported. Anything else — older or newer — fails loud, never guesses. */
-function readSchemaVersion(record: Record<string, unknown>, filename: string): number {
-  const version = record.schemaVersion;
-  if (version !== SUPPORTED_STORE_SCHEMA_VERSION) {
-    throw new IntegrationError(
-      "unsupportedVersion",
-      `Learning Path data at ${filename} uses schema version ${String(version)}; this integration supports ${SUPPORTED_STORE_SCHEMA_VERSION}.`,
-    );
+/** Map one shared format issue onto this integration's error categories. */
+function integrationFormatError(
+  filename: string,
+  issue: FormatIssue,
+  context: "path" | "manifest" = "path",
+): IntegrationError {
+  const corrupt = (label: string): IntegrationError =>
+    new IntegrationError("corruptRecord", `${label} at ${filename}: ${issue.message}.`);
+  switch (issue.code) {
+    case "newer-version":
+    case "unsupported-version":
+    case "missing-version":
+      return new IntegrationError(
+        "unsupportedVersion",
+        `Learning Path data at ${filename} uses ${issue.message}; this integration supports ${SUPPORTED_STORE_SCHEMA_VERSION}.`,
+      );
+    case "invalid-payload":
+    case "path-id-mismatch":
+      return corrupt(context === "manifest" ? "Corrupt workspace manifest" : "Corrupt path record");
+    default:
+      return corrupt("Corrupt store document");
   }
-  return version as number;
-}
-
-function asRecord(value: unknown, filename: string): JsonRecord {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new IntegrationError("corruptRecord", `Corrupt store document at ${filename}: expected a JSON object.`);
-  }
-  return value as JsonRecord;
 }
 
 /** Load and validate one path record; null when the file does not exist. */
@@ -127,17 +131,11 @@ function loadPathRecord(pathsDirectory: string, pathId: string): LearningPath | 
   const filename = joinInside(pathsDirectory, pathId, "path") + ".json";
   const raw = readJsonFile(filename);
   if (raw === undefined) return null;
-  const record = asRecord(raw, filename);
-  readSchemaVersion(record, filename);
-  const result = validateLearningPath(record.path);
-  if (!result.ok) {
-    const issue = result.issues[0];
-    throw new IntegrationError(
-      "corruptRecord",
-      `Corrupt path record at ${filename}: ${issue?.path ?? ""} ${issue?.message ?? "is invalid"}.`,
-    );
-  }
-  return result.value;
+  const decoded = decodePathRecord(raw, SUPPORTED_STORE_SCHEMA_VERSION);
+  if (!decoded.ok) throw integrationFormatError(filename, decoded.issues[0]!);
+  const identity = pathRecordFilenameIssue(decoded.value.path.id, path.basename(filename));
+  if (identity) throw integrationFormatError(filename, identity);
+  return decoded.value.path;
 }
 
 function summarize(record: LearningPath): LearningPathSummary {
@@ -233,25 +231,9 @@ function loadWorkspace(
   );
   const raw = readJsonFile(filename);
   if (raw === undefined) return null;
-  const envelope = asRecord(raw, filename);
-  readSchemaVersion(envelope, filename);
-  let manifest: WorkspaceManifest;
-  try {
-    manifest = parseWorkspaceManifest(envelope);
-  } catch (error) {
-    if (!(error instanceof DomainValidationError)) throw error;
-    const issue = error.issues[0];
-    throw new IntegrationError(
-      "corruptRecord",
-      `Corrupt workspace manifest at ${filename}: ${issue?.path ?? ""} ${issue?.message ?? "is invalid"}.`,
-    );
-  }
-  if (manifest.pathId !== record.id) {
-    throw new IntegrationError(
-      "corruptRecord",
-      `Corrupt workspace manifest at ${filename}: pathId "${manifest.pathId}" does not match "${record.id}".`,
-    );
-  }
+  const decoded = decodeWorkspaceManifest(raw, SUPPORTED_STORE_SCHEMA_VERSION, record.id);
+  if (!decoded.ok) throw integrationFormatError(filename, decoded.issues[0]!, "manifest");
+  const manifest = decoded.value.manifest;
   const nodeIds = new Set(record.modules.flatMap((module) => module.nodes.map((node) => node.id)));
   return {
     ...manifest,

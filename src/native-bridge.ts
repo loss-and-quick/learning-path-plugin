@@ -29,6 +29,7 @@ import {
   formatSourceAnchor,
 } from "./domain.ts";
 import type { ChildSessionKind, JsonRecord, LearningPath, PathNode, WorkspaceItem } from "./domain.ts";
+import { isRecord } from "./store-format.ts";
 import { GRAPH_AGENT_RULES, readGraphPropositions, searchGraph } from "./graph-context.ts";
 import { GRAPH_SEARCH_TOOL_NAME } from "./tool-names.ts";
 import {
@@ -108,10 +109,10 @@ const errorResult = (message: string): AgentToolResult<{ error: string }> => ({
 });
 
 function readObject(value: unknown): JsonRecord {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new Error("Expected an object argument.");
   }
-  return value as JsonRecord;
+  return value;
 }
 
 function readTrimmedText(value: unknown, field: string, max: number): string {

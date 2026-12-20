@@ -18,6 +18,7 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { isRecord } from "./store-format.ts";
 import type { ChatPathPreview, PathSummary } from "./session-types.ts";
 import { CHAT_PATH_ARCHITECT_ID, reviewableChatPath } from "./chat-to-path.ts";
 import type {
@@ -127,10 +128,10 @@ const MAX_CREATE_REQUESTS = 50;
 export type { PathSummary } from "./session-types.ts";
 
 function object(value: unknown, operation: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new Error(`${operation} expects an object input.`);
   }
-  return value as Record<string, unknown>;
+  return value;
 }
 
 function readText(

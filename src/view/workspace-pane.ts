@@ -67,7 +67,7 @@ import type {
   WorkspaceManifest,
 } from "../domain.ts";
 import type { DisposableHandle } from "../session-types.ts";
-import { MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES, parseCompanionAttachmentPackage, WORKSPACE_ITEM_KINDS } from "../domain.ts";
+import { DOCUMENT_LINK_REL, MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES, parseCompanionAttachmentPackage, WORKSPACE_ITEM_KINDS } from "../domain.ts";
 import { findNode } from "../session-links.ts";
 
 export interface AddNoteInput {
@@ -92,10 +92,6 @@ export interface AddSourceInput {
   readonly links: readonly WorkspaceItemLink[];
   readonly caption?: string;
 }
-
-/** Documents file as `grounds`: source material a node's understanding stands
- * on. Notes keep the learner's `informs` filing; one rel per material kind. */
-export const DOCUMENT_LINK_REL = "grounds";
 
 /** The file types the conversion pipeline accepts, shared with the Architect
  * pane's picker: PDFs and UTF-8 text/markdown documents. */

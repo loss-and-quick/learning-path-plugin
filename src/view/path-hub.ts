@@ -307,6 +307,8 @@ export function mountPathHub(
     // A workspace upload files into the selected path's workspace, linked to
     // the node in view; without a selection the pane declines with a message.
     uploadTarget: () => (path === null ? null : { path, nodeId: currentNodeId() }),
+    // Only the selected path is loaded here; an unknown proposal path shows node ids.
+    pathFor: (pathId) => (path !== null && path.id === pathId ? path : null),
   });
   const launcher = createSessionLauncher(ctx, { host: options.sessionHost });
   const inspector = createNodeInspector(ctx, inspectorDetails, signal, {

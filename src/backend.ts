@@ -21,6 +21,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isRecord } from "./store-format.ts";
 import type { ChatPathPreview, PathSummary } from "./session-types.ts";
 import { CHAT_PATH_ARCHITECT_ID, reviewableChatPath } from "./chat-to-path.ts";
+import { reviewableWorkspaceProposal } from "./workspace-proposal.ts";
 import type {
   ModelCatalogResponse,
   PluginAgentDefinition,
@@ -37,6 +38,7 @@ import type { ArchitectRegistration } from "./architect-agent.ts";
 import {
   ARTIFACT_TYPES,
   CHILD_SESSION_KINDS,
+  DOCUMENT_LINK_REL,
   DomainValidationError,
   PROGRESSION_STATES,
   MAX_PATH_TAGS,
@@ -54,8 +56,10 @@ import type {
   LearningPath,
   PathNode,
   PluginSettings,
-  WorkspaceLinkRel,
+  UploadedSourceReference,
   WorkspaceItem,
+  WorkspaceItemLink,
+  WorkspaceLinkRel,
 } from "./domain.ts";
 import { buildChildSessionBrief } from "./framework.ts";
 import { exportLearningPath } from "./export.ts";
@@ -189,6 +193,74 @@ function readLinkRel(value: unknown): WorkspaceLinkRel {
     throw new Error(`rel must be one of: ${WORKSPACE_LINK_RELS.join(", ")}.`);
   }
   return value as WorkspaceLinkRel;
+}
+
+interface WorkspaceSourceFiling {
+  readonly item: WorkspaceItem;
+  readonly reference: UploadedSourceReference;
+  readonly deduplicated: boolean;
+  /** The document was already filed under this path; nothing new was created. */
+  readonly alreadyFiled: boolean;
+  /** The existing filing gained the requested links. */
+  readonly linkAdded: boolean;
+}
+
+/** File one converted document as a node-linked source item. Shared by the
+ * learner's workspace.saveSource and the approved Architect proposal, so both
+ * dedupe by content hash, roll back only their own upload and extend missing
+ * links identically. Idempotent: filing the same document and links twice
+ * returns the existing item instead of a second manifest entry. */
+function fileWorkspaceSource(
+  store: LearningPathStore,
+  pathId: string,
+  input: {
+    readonly name: string;
+    readonly markdown: string;
+    readonly title: string;
+    readonly caption?: string;
+    readonly links: readonly WorkspaceItemLink[];
+  },
+  addedBy: string,
+): WorkspaceSourceFiling {
+  const workspace = store.workspace(pathId);
+  const saved = store.saveSource({ name: input.name, markdown: input.markdown });
+  const existing = workspace?.items.find(
+    (item) => item.kind === "source" && item.sourceId === saved.reference.sourceId,
+  );
+  if (existing) {
+    const missingLinks = input.links.filter(
+      (link) => !existing.links.some((current) => current.to === link.to && current.rel === link.rel),
+    );
+    if (missingLinks.length > 0) {
+      const item = store.updateWorkspaceItemMeta(pathId, existing.id, {
+        links: [...existing.links, ...missingLinks],
+      });
+      return { item, reference: saved.reference, deduplicated: true, alreadyFiled: true, linkAdded: true };
+    }
+    return { item: existing, reference: saved.reference, deduplicated: true, alreadyFiled: true, linkAdded: false };
+  }
+  let item: WorkspaceItem;
+  try {
+    item = store.saveWorkspaceItem(pathId, {
+      kind: "source",
+      title: input.title,
+      sourceId: saved.reference.sourceId,
+      addedBy,
+      ...(input.caption === undefined ? {} : { caption: input.caption }),
+      links: input.links,
+    });
+  } catch (error) {
+    // Only roll back this request's upload, never a pre-existing library entry.
+    if (!saved.deduplicated) {
+      try {
+        store.removeSource(saved.reference.sourceId);
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], "Could not file the document or roll back its upload.");
+      }
+    }
+    throw error;
+  }
+  return { item, reference: saved.reference, deduplicated: saved.deduplicated, alreadyFiled: false, linkAdded: false };
 }
 
 /** Learner grouping tags, validated with the domain's own rules so the store
@@ -1146,51 +1218,89 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     if (value.links !== undefined && !Array.isArray(value.links)) {
       throw new Error("links must be an array.");
     }
-    const workspace = store.workspace(pathId);
-    const saved = store.saveSource({ name, markdown });
-    const existing = workspace?.items.find(
-      (item) => item.kind === "source" && item.sourceId === saved.reference.sourceId,
-    );
-    if (existing) {
-      const requestedLinks = value.links ?? [];
-      const missingLinks = requestedLinks.filter(
-        (link) => !existing.links.some((current) => current.to === link.to && current.rel === link.rel),
+    const links = (value.links ?? []) as readonly WorkspaceItemLink[];
+    const filed = fileWorkspaceSource(store, pathId, {
+      name,
+      markdown,
+      title,
+      ...(caption === undefined ? {} : { caption }),
+      links,
+    }, "learner");
+    if (filed.alreadyFiled) {
+      if (filed.linkAdded) emit(EVENT_WORKSPACE_CHANGED, { pathId, itemId: filed.item.id });
+      return {
+        item: filed.item,
+        reference: filed.reference,
+        deduplicated: true,
+        alreadyFiled: true,
+        linkAdded: filed.linkAdded,
+      };
+    }
+    if (!filed.deduplicated) {
+      emit(EVENT_SOURCES_CHANGED, { sourceId: filed.reference.sourceId, deduplicated: false });
+    }
+    emit(EVENT_WORKSPACE_CHANGED, { pathId, itemId: filed.item.id });
+    return { item: filed.item, reference: filed.reference, deduplicated: filed.deduplicated, alreadyFiled: false };
+  });
+
+  // The Architect proposes workspace material but never files it: this approves
+  // one exact committed proposal after re-validating it against live state.
+  // Approval is idempotent per proposal content: a re-approval (or a repeated
+  // item) finds the same hash-deduplicated source already filed under the path
+  // and reports it instead of adding a second manifest entry.
+  handle("workspace.approveProposal", (input) => {
+    const value = object(input, "workspace.approveProposal");
+    const id = readText(value.id, "id", { max: 128 });
+    const toolCallId = readText(value.toolCallId, "toolCallId", { max: 256 });
+    const review = reviewableWorkspaceProposal(ctx.agents.get(id));
+    if (review?.toolCallId !== toolCallId) {
+      throw new Error("No current workspace proposal matches that approval.");
+    }
+    if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
+    const proposal = review.proposal;
+    // Re-authorize at approval time against persisted state: the staging-time
+    // checks are never trusted, exactly like the path approval.
+    const path = store.path(proposal.pathId);
+    if (
+      !path ||
+      !architectAccess(store, id).ownedPaths.some((owned) => owned.id === proposal.pathId)
+    ) {
+      throw new Error(
+        "This workspace proposal's learning path is no longer owned by the Architect conversation. Ask the Architect for a new proposal.",
       );
-      if (missingLinks.length > 0) {
-        const item = store.updateWorkspaceItemMeta(pathId, existing.id, {
-          links: [...existing.links, ...missingLinks],
-        });
-        emit(EVENT_WORKSPACE_CHANGED, { pathId, itemId: item.id });
-        return { item, reference: saved.reference, deduplicated: true, alreadyFiled: true, linkAdded: true };
+    }
+    if (path.updatedAt !== proposal.pathUpdatedAt) {
+      throw new Error(
+        "This workspace proposal is out of date: the learning path changed after it was proposed. Ask the Architect for a new proposal.",
+      );
+    }
+    const nodeIds = new Set(path.modules.flatMap((module) => module.nodes.map((node) => node.id)));
+    const missingNodes = [...new Set(
+      proposal.items.flatMap((item) => item.nodeIds.filter((nodeId) => !nodeIds.has(nodeId))),
+    )];
+    if (missingNodes.length > 0) {
+      throw new Error(
+        `This workspace proposal links nodes that no longer exist: ${missingNodes.join(", ")}. Ask the Architect for a new proposal.`,
+      );
+    }
+    let filed = 0;
+    let alreadyFiled = 0;
+    for (const item of proposal.items) {
+      const result = fileWorkspaceSource(store, path.id, {
+        name: item.title,
+        markdown: item.markdown,
+        title: item.title,
+        ...(item.caption === undefined ? {} : { caption: item.caption }),
+        links: item.nodeIds.map((nodeId) => ({ to: nodeId, rel: DOCUMENT_LINK_REL })),
+      }, `architect:${id}`);
+      if (result.alreadyFiled && !result.linkAdded) alreadyFiled++;
+      else filed++;
+      if (!result.deduplicated) {
+        emit(EVENT_SOURCES_CHANGED, { sourceId: result.reference.sourceId, deduplicated: false });
       }
-      return { item: existing, reference: saved.reference, deduplicated: true, alreadyFiled: true, linkAdded: false };
     }
-    let item: WorkspaceItem;
-    try {
-      item = store.saveWorkspaceItem(pathId, {
-        kind: "source",
-        title,
-        sourceId: saved.reference.sourceId,
-        addedBy: "learner",
-        ...(caption === undefined ? {} : { caption }),
-        links: value.links ?? [],
-      });
-    } catch (error) {
-      // Only roll back this request's upload, never a pre-existing library entry.
-      if (!saved.deduplicated) {
-        try {
-          store.removeSource(saved.reference.sourceId);
-        } catch (rollbackError) {
-          throw new AggregateError([error, rollbackError], "Could not file the document or roll back its upload.");
-        }
-      }
-      throw error;
-    }
-    if (!saved.deduplicated) {
-      emit(EVENT_SOURCES_CHANGED, { sourceId: saved.reference.sourceId, deduplicated: false });
-    }
-    emit(EVENT_WORKSPACE_CHANGED, { pathId, itemId: item.id });
-    return { item, reference: saved.reference, deduplicated: saved.deduplicated, alreadyFiled: false };
+    emit(EVENT_WORKSPACE_CHANGED, { pathId: path.id });
+    return { workspace: store.workspace(path.id), filed, alreadyFiled };
   });
 
   /** Bounded read: content files are capped at MAX_WORKSPACE_NOTE_BYTES on

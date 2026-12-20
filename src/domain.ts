@@ -1025,6 +1025,10 @@ export type WorkspaceItemKind = (typeof WORKSPACE_ITEM_KINDS)[number];
 export const WORKSPACE_LINK_RELS = ["grounds", "informs", "produced_by"] as const;
 export type WorkspaceLinkRel = (typeof WORKSPACE_LINK_RELS)[number];
 
+/** Documents file as `grounds`: source material a node's understanding stands
+ * on. Notes keep the learner's `informs` filing; one rel per material kind. */
+export const DOCUMENT_LINK_REL: WorkspaceLinkRel = "grounds";
+
 export const MAX_WORKSPACE_ITEMS = 300;
 export const MAX_WORKSPACE_ITEM_TITLE_LENGTH = 200;
 /** Notes round-trip Markdown verbatim; 256 KiB bounds one item's content file. */

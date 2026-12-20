@@ -18,7 +18,8 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ArchitectProgress } from "../topics.ts";
 import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP, reviewableChatPath } from "../chat-to-path.ts";
-import { formatSourceAnchor } from "../domain.ts";
+import { reviewableWorkspaceProposal } from "../workspace-proposal.ts";
+import { DOCUMENT_LINK_REL, formatSourceAnchor } from "../domain.ts";
 import type { LearningPath, WorkspaceItem } from "../domain.ts";
 import type { DisposableHandle } from "../session-types.ts";
 import type {
@@ -28,7 +29,7 @@ import type {
   PluginStandardComposerProps,
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
-import { buildNodePicker, DOCUMENT_LINK_REL, UPLOAD_ACCEPT_TYPES } from "./workspace-pane.ts";
+import { buildNodePicker, UPLOAD_ACCEPT_TYPES } from "./workspace-pane.ts";
 
 export interface ArchitectDraft {
   text: string;
@@ -73,6 +74,9 @@ export interface ArchitectPaneOptions {
    * `grounds` to the picked nodes; without a target the option is declined
    * with a status message instead of being silently disabled. */
   readonly uploadTarget?: () => ArchitectUploadTarget | null;
+  /** The path a workspace proposal names, when the hub has it loaded; used to
+   * show node titles in the review. Unknown paths fall back to node ids. */
+  readonly pathFor?: (pathId: string) => LearningPath | null;
 }
 
 /** One uploaded source attached to the current draft or Architect conversation. */
@@ -147,6 +151,9 @@ export function createArchitectPane(
   const reviewSection = element(document, "section", "lp-session-dialog");
   reviewSection.hidden = true;
   root.append(reviewSection);
+  const workspaceReviewSection = element(document, "section", "lp-session-dialog");
+  workspaceReviewSection.hidden = true;
+  root.append(workspaceReviewSection);
 
   const uploadRow = element(document, "div", "lp-upload-row");
   const uploadStatus = element(document, "p", "lp-upload-status");
@@ -218,6 +225,11 @@ export function createArchitectPane(
   let approving = false;
   let approvedToolCall: string | null = null;
   let reviewButton: DisposableHandle | null = null;
+  let workspaceReviewHandles: DisposableHandle[] = [];
+  let approvingWorkspace = false;
+  let approvedWorkspaceToolCall: string | null = null;
+  let dismissedWorkspaceToolCall: string | null = null;
+  let workspaceReviewOutcome: { toolCallId: string; text: string; state: "success" | "error" } | null = null;
   /** Which affordance opened the native file picker: sources (the default
    * corpus flow) or the workspace filing flow. */
   let uploadMode: "sources" | "workspace" = "sources";
@@ -633,6 +645,116 @@ export function createArchitectPane(
     }, { signal });
   }
 
+  /** The Architect's workspace proposal, if any: a review list with one
+   * approval that files every item, and a dismiss that writes nothing. The
+   * section reappears only for a newer proposal (a new toolCallId). */
+  function renderWorkspaceProposalReview(): void {
+    for (const handle of workspaceReviewHandles) handle.dispose();
+    workspaceReviewHandles = [];
+    workspaceReviewSection.replaceChildren();
+    workspaceReviewSection.hidden = true;
+    if (!conversation || conversation.status !== "idle" || busy()) return;
+    const review = reviewableWorkspaceProposal(conversation);
+    if (!review || review.toolCallId === dismissedWorkspaceToolCall) return;
+    const id = conversation.id;
+    const { proposal } = review;
+    const outcome = workspaceReviewOutcome?.toolCallId === review.toolCallId ? workspaceReviewOutcome : null;
+    const approved = review.toolCallId === approvedWorkspaceToolCall;
+    const nodeTitles = new Map(
+      (options.pathFor?.(proposal.pathId)?.modules ?? []).flatMap((module) =>
+        module.nodes.map((node) => [node.id, node.title] as const),
+      ),
+    );
+    workspaceReviewSection.hidden = false;
+    workspaceReviewSection.append(
+      element(document, "h3", "lp-settings-subheading", "Review proposed workspace items"),
+      element(
+        document,
+        "p",
+        "lp-muted",
+        `The Architect proposed ${proposal.items.length} item(s) for “${proposal.pathTitle}”. Nothing is filed until you approve them.`,
+      ),
+    );
+    const list = element(document, "ol");
+    for (const item of proposal.items) {
+      const entry = element(document, "li", undefined, item.title);
+      const links = item.nodeIds.map((nodeId) => nodeTitles.get(nodeId) ?? nodeId);
+      entry.append(
+        element(
+          document,
+          "p",
+          "lp-muted",
+          `${new TextEncoder().encode(item.markdown).length} bytes · ` +
+            (links.length === 0 ? "not linked to a node" : `grounds ${links.join(", ")}`),
+        ),
+      );
+      list.append(entry);
+    }
+    workspaceReviewSection.append(list);
+    if (outcome) {
+      workspaceReviewSection.append(
+        element(document, "p", outcome.state === "error" ? "lp-dialog-error" : "lp-muted", outcome.text),
+      );
+    }
+    if (approved || outcome?.state === "success") return;
+    const approveHost = element(document, "span", "lp-button-host");
+    const dismissHost = element(document, "span", "lp-button-host");
+    workspaceReviewSection.append(approveHost, dismissHost);
+    workspaceReviewHandles.push(ctx.ui.mountButton(approveHost, {
+      label: approvingWorkspace
+        ? "Filing…"
+        : `File ${proposal.items.length} ${proposal.items.length === 1 ? "item" : "items"} in Workspace`,
+      variant: "default",
+      size: "sm",
+      disabled: approvingWorkspace,
+      onClick: async () => {
+        if (disposed || signal.aborted || busy() || approvingWorkspace) return;
+        if (reviewableWorkspaceProposal(conversation)?.toolCallId !== review.toolCallId) return;
+        approvingWorkspace = true;
+        renderWorkspaceProposalReview();
+        try {
+          const result = await ctx.call<{ filed?: number; alreadyFiled?: number }>(
+            "workspace.approveProposal",
+            { id, toolCallId: review.toolCallId },
+          );
+          const filed = typeof result?.filed === "number" ? result.filed : proposal.items.length;
+          const alreadyFiled = typeof result?.alreadyFiled === "number" ? result.alreadyFiled : 0;
+          approvedWorkspaceToolCall = review.toolCallId;
+          workspaceReviewOutcome = {
+            toolCallId: review.toolCallId,
+            text: `Filed ${filed} item(s) in the workspace.` +
+              (alreadyFiled > 0 ? ` ${alreadyFiled} were already filed.` : ""),
+            state: "success",
+          };
+          error = null;
+        } catch (problem) {
+          workspaceReviewOutcome = {
+            toolCallId: review.toolCallId,
+            text: `Could not file the proposed items: ${errorMessage(problem)}`,
+            state: "error",
+          };
+        } finally {
+          approvingWorkspace = false;
+          if (!signal.aborted && !disposed) {
+            renderWorkspaceProposalReview();
+            renderStatus();
+          }
+        }
+      },
+    }, { signal }));
+    workspaceReviewHandles.push(ctx.ui.mountButton(dismissHost, {
+      label: "Dismiss",
+      variant: "ghost",
+      size: "sm",
+      disabled: approvingWorkspace,
+      onClick: () => {
+        if (disposed || signal.aborted || approvingWorkspace) return;
+        dismissedWorkspaceToolCall = review.toolCallId;
+        renderWorkspaceProposalReview();
+      },
+    }, { signal }));
+  }
+
   function setConversation(snapshot: PluginAgentSnapshot | null): void {
     if (disposed || signal.aborted) return;
     ++loadVersion;
@@ -644,6 +766,7 @@ export function createArchitectPane(
     error = null;
     renderMessages();
     renderChatPathReview();
+    renderWorkspaceProposalReview();
     renderStatus();
     updateComposer();
   }
@@ -788,6 +911,7 @@ export function createArchitectPane(
     if (!conversation || signal.aborted || disposed) return;
     sending = true;
     renderChatPathReview();
+    renderWorkspaceProposalReview();
     error = null;
     renderStatus();
     updateComposer();
@@ -810,7 +934,10 @@ export function createArchitectPane(
       renderStatus();
     } finally {
       sending = false;
-      if (!disposed && !signal.aborted) renderChatPathReview();
+      if (!disposed && !signal.aborted) {
+        renderChatPathReview();
+        renderWorkspaceProposalReview();
+      }
       updateComposer();
     }
   }
@@ -1090,6 +1217,8 @@ export function createArchitectPane(
       workspacePicker.input.removeEventListener("cancel", onPickerCancel);
       clearMessages();
       reviewButton?.dispose();
+      for (const handle of workspaceReviewHandles) handle.dispose();
+      workspaceReviewHandles = [];
       composerHandle?.dispose();
       composerHandle = null;
       root.remove();

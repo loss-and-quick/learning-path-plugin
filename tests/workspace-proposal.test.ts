@@ -1,5 +1,5 @@
-/** The Architect's workspace proposals: the staging tool and the review
- * selector over committed history. */
+/** The Architect's workspace proposals: the staging tool, the review selector
+ * and the learner's one approval in the Path Hub. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { PluginAgentSnapshot } from "learnharness-plugin-api";
@@ -7,9 +7,11 @@ import { reviewableWorkspaceProposal } from "../src/workspace-proposal.ts";
 import type { WorkspaceProposal } from "../src/workspace-proposal.ts";
 import type { WorkspaceManifest } from "../src/domain.ts";
 import { openLearningPathStore } from "../src/store.ts";
+import { mountPathHub } from "../src/view/path-hub.ts";
 import { AT, makePath, rawPath } from "./fixtures.ts";
 import { createHost, startArchitectRun } from "./host.ts";
 import type { TestHost } from "./host.ts";
+import { createViewFixture, makeConversation } from "./view-host.ts";
 
 interface ToolResult {
   content: { type: string; text: string }[];
@@ -194,3 +196,163 @@ test("reviewableWorkspaceProposal takes only an idle conversation's last proposa
   );
 });
 
+test("workspace.approveProposal files each item with grounds links and Architect provenance", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1", [
+    { title: "Chapter 1", markdown: "# Chapter 1\n\nDetails.", caption: "Selected", nodeIds: ["n-concept", "n-skill"] },
+    { title: "Practice set", markdown: "# Practice\n\nExercises.", nodeIds: [] },
+  ]);
+  const approved = await h.call<{ filed: number; alreadyFiled: number; workspace: WorkspaceManifest }>(
+    "workspace.approveProposal",
+    { id: chatId, toolCallId: "proposal-1" },
+  );
+  assert.equal(approved.filed, 2);
+  assert.equal(approved.alreadyFiled, 0);
+  const items = approved.workspace.items;
+  assert.equal(items.length, 2);
+  assert.equal(items[0]!.kind, "source");
+  assert.equal(items[0]!.title, "Chapter 1");
+  assert.equal(items[0]!.caption, "Selected");
+  assert.equal(items[0]!.addedBy, `architect:${chatId}`);
+  assert.deepEqual(items[0]!.links, [
+    { to: "n-concept", rel: "grounds" },
+    { to: "n-skill", rel: "grounds" },
+  ]);
+  assert.deepEqual(items[1]!.links, []);
+  assert.ok(h.events.some((event) => event.topic === "workspace-changed"), "approval announces the workspace change");
+  assert.equal(h.events.filter((event) => event.topic === "sources-changed").length, 2);
+  const store = openLearningPathStore(h.dataDirectory);
+  assert.equal(store.readSource(items[0]!.sourceId!), "# Chapter 1\n\nDetails.");
+});
+
+test("approving the same proposal twice reports already filed instead of duplicating", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1");
+  const first = await h.call<{ filed: number; alreadyFiled: number }>("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" });
+  const second = await h.call<{ filed: number; alreadyFiled: number; workspace: WorkspaceManifest }>("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" });
+  assert.deepEqual({ filed: first.filed, alreadyFiled: first.alreadyFiled }, { filed: 1, alreadyFiled: 0 });
+  assert.deepEqual({ filed: second.filed, alreadyFiled: second.alreadyFiled }, { filed: 0, alreadyFiled: 1 });
+  assert.equal(second.workspace.items.length, 1);
+});
+
+test("workspace.approveProposal rejects foreign, mismatched and superseded proposals", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1");
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "other" }),
+    /No current workspace proposal matches that approval/,
+  );
+  const foreign = await h.call<{ conversation: { id: string } }>("architect.create");
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: foreign.conversation.id, toolCallId: "proposal-1" }),
+    /No current workspace proposal matches that approval/,
+  );
+  await stage(h, chatId, "proposal-2", [{ title: "Newer", markdown: "newer", nodeIds: [] }]);
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" }),
+    /No current workspace proposal matches that approval/,
+  );
+});
+
+test("workspace.approveProposal re-validates path ownership, freshness and node ids", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+
+  // A proposal the path has outgrown: any path write changes updatedAt.
+  await stage(h, chatId, "stale");
+  await h.runTool("update_learning_path", { operations: [{ op: "setPathMeta", title: "Renamed" }] });
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "stale" }),
+    /out of date/,
+  );
+
+  // A proposal whose links name a node that vanished, with the path stamp intact.
+  await stage(h, chatId, "ghost-node");
+  const record = h.records.get(chatId)!;
+  const message = record.messages.find((entry) => entry.role === "toolResult" && entry.toolCallId === "ghost-node")!;
+  const stagedDetails = (message as unknown as { details: WorkspaceProposal }).details;
+  (message as unknown as { details: WorkspaceProposal }).details = {
+    ...stagedDetails,
+    items: [{ title: "Ghost", markdown: "ghost", nodeIds: ["n-gone"] }],
+  };
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "ghost-node" }),
+    /no longer exist: n-gone/,
+  );
+
+  // A proposal whose path no longer exists (and so is owned by nobody).
+  await stage(h, chatId, "deleted-path");
+  await h.call("paths.delete", { pathId: "path-linear-algebra" });
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "deleted-path" }),
+    /no longer owned/,
+  );
+});
+
+test("the Architect pane reviews a workspace proposal, dismisses it without writing and approves a newer one through the RPC", async () => {
+  const path = { ...makePath(), architectChatId: "chat-architect" };
+  const staged = proposal([
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept"] },
+    { title: "Practice set", markdown: "# Practice", nodeIds: ["n-skill"] },
+  ]);
+  const fixture = createViewFixture({
+    paths: [path],
+    conversations: [
+      makeConversation("chat-architect", {
+        messages: [user("Design the path."), proposalResult("proposal-ui", staged)],
+      }),
+    ],
+  });
+  const originalCall = fixture.context.call.bind(fixture.context);
+  const approvals: unknown[] = [];
+  fixture.context.call = ((name: string, input?: unknown) => {
+    if (name === "workspace.approveProposal") {
+      approvals.push(input);
+      return Promise.resolve({ workspace: null, filed: 2, alreadyFiled: 0 });
+    }
+    return originalCall(name, input);
+  }) as typeof fixture.context.call;
+  try {
+    mountPathHub(fixture.context, fixture.root, fixture.context.signal);
+    await fixture.flush();
+    const text = () => fixture.root.textContent ?? "";
+    assert.match(text(), /Review proposed workspace items/);
+    assert.match(text(), /Chapter 1/);
+    assert.match(text(), /Practice set/);
+    assert.match(text(), /grounds Node n-concept/);
+    assert.match(text(), /grounds Node n-skill/);
+
+    const dismiss = fixture.findLast("mountButton", (entry) => entry.props.label === "Dismiss");
+    await dismiss.props.onClick();
+    await fixture.flush();
+    assert.doesNotMatch(text(), /Review proposed workspace items/, "dismiss hides the section");
+    assert.equal(approvals.length, 0, "dismiss writes nothing");
+
+    const updated = structuredClone(fixture.conversations.get("chat-architect")!);
+    updated.messages = [...updated.messages, proposalResult("proposal-ui-2", staged)];
+    fixture.conversations.set("chat-architect", updated);
+    fixture.emit("architect-changed", { id: "chat-architect", kind: "state", status: "idle" });
+    await fixture.flush();
+    assert.match(text(), /Review proposed workspace items/, "a newer proposal shows again");
+
+    const file = fixture.findLast("mountButton", (entry) => entry.props.label === "File 2 items in Workspace");
+    await file.props.onClick();
+    await fixture.flush();
+    assert.deepEqual(approvals, [{ id: "chat-architect", toolCallId: "proposal-ui-2" }]);
+    assert.match(text(), /Filed 2 item\(s\) in the workspace/);
+    assert.equal(
+      fixture.all("mountButton").filter((entry) => entry.props.label === "File 2 items in Workspace").length,
+      0,
+      "an approved proposal offers no second approval",
+    );
+  } finally {
+    fixture.restore();
+  }
+});

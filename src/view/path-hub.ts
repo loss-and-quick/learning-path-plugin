@@ -647,8 +647,10 @@ export function mountPathHub(
       inspectorContainer.style.top = `${pinnedTopUnderHeaders()}px`;
       const hubRect = root.getBoundingClientRect();
       if (hubRect.width === 0) return;
-      inspectorContainer.style.width = `${hubRect.width}px`;
-      inspectorContainer.style.left = `${hubRect.right - hubRect.width}px`;
+      const viewportWidth = view.innerWidth > 0 ? view.innerWidth : hubRect.right;
+      const width = Math.min(hubRect.width, viewportWidth);
+      inspectorContainer.style.width = `${width}px`;
+      inspectorContainer.style.left = `${Math.max(0, viewportWidth - width)}px`;
       return;
     }
     const pinnedTop = pinnedTopUnderHeaders();
@@ -664,7 +666,7 @@ export function mountPathHub(
     );
     inspectorContainer.style.width = `${width}px`;
     const defaultLeft = hubRect.right - width;
-    const minLeft = Math.max(0, hubRect.left);
+    const minLeft = 0;
     const maxLeft = Math.max(minLeft, viewportWidth - width);
     const left = Math.max(Math.min(defaultLeft + (inspectorOffset?.x ?? 0), maxLeft), minLeft);
     if (inspectorOffset) inspectorOffset.x = left - defaultLeft;
@@ -716,7 +718,7 @@ export function mountPathHub(
       const viewportWidth = view?.innerWidth ?? hubRect.right;
       const width = inspectorContainer.getBoundingClientRect().width || inspectorContainer.offsetWidth;
       const defaultLeft = hubRect.right - width;
-      const minLeft = Math.max(0, hubRect.left);
+      const minLeft = 0;
       const maxLeft = Math.max(minLeft, viewportWidth - width);
       const requestedLeft = defaultLeft + startOffset.x + (move.clientX - startX);
       const left = Math.max(Math.min(requestedLeft, maxLeft), minLeft);
@@ -1396,7 +1398,7 @@ export function mountPathHub(
         // an unsent draft or a new-path run in progress.
         if (path?.architectChatId) {
           if (pane.conversationId() !== path.architectChatId) await pane.load(path.architectChatId);
-        } else if (!pane.conversationId()) {
+        } else {
           if (!pane.startNew()) architectOpen = false;
         }
         // The conversation id drives the toggle label; repaint once it is in.

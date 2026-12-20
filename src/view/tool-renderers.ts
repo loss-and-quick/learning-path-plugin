@@ -38,7 +38,6 @@ function summary(tool: PluginToolRenderProps): { headline: string; detail?: stri
     case GRAPH_SEARCH_TOOL_NAME:
       return { headline: "Prior graph context searched", detail: "Read-only context for choosing questions." };
     case "learning_path_get_brief": {
-      const output = record(tool.output);
       const watchpoints = Array.isArray(output.watchpoints) ? output.watchpoints.length : 0;
       const artifact = record(output.artifact);
       const artifactLabel = text(artifact.label);
@@ -50,7 +49,6 @@ function summary(tool: PluginToolRenderProps): { headline: string; detail?: stri
       };
     }
     case "learning_path_update_progress": {
-      const output = record(tool.output);
       const progression = text(output.progression) ?? "updated";
       const artifactNote = text(output.artifactNote);
       return {
@@ -59,7 +57,6 @@ function summary(tool: PluginToolRenderProps): { headline: string; detail?: stri
       };
     }
     case "learning_path_log_error": {
-      const output = record(tool.output);
       const categoryText = text(output.category);
       const category = categoryText && categoryText in ERROR_CATEGORY_LABELS ? categoryText as ErrorCategory : null;
       const label = categoryText ? (category ? ERROR_CATEGORY_LABELS[category] : categoryText) : "error";
@@ -70,7 +67,6 @@ function summary(tool: PluginToolRenderProps): { headline: string; detail?: stri
       };
     }
     case "learning_path_suggest_pivot": {
-      const output = record(tool.output);
       const proposalText = text(output.proposalType);
       const proposal = proposalText && proposalText in PIVOT_LABELS ? proposalText as PivotProposalType : null;
       const label = proposalText ? (proposal ? PIVOT_LABELS[proposal] : proposalText) : "pivot";
@@ -81,8 +77,6 @@ function summary(tool: PluginToolRenderProps): { headline: string; detail?: stri
       };
     }
     case "learning_path_save_artifact": {
-      const output = record(tool.output);
-      const nodeTitle = text(output.nodeTitle) ?? "this node";
       const title = text(output.itemTitle) ?? text(output.title) ?? "produced artifact";
       const characters = number(output.characterCount);
       return {
@@ -91,7 +85,6 @@ function summary(tool: PluginToolRenderProps): { headline: string; detail?: stri
       };
     }
     case "learning_path_read_workspace_item": {
-      const output = record(tool.output);
       const title = text(output.title) ?? "workspace item";
       const total = number(output.totalCharacters);
       return {

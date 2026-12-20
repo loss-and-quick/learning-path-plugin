@@ -19,8 +19,8 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ArchitectProgress } from "../topics.ts";
 import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP, reviewableChatPath } from "../chat-to-path.ts";
 import { formatSourceAnchor } from "../domain.ts";
+import type { LearningPath, WorkspaceItem } from "../domain.ts";
 import type { DisposableHandle } from "../session-types.ts";
-import type { LearningPath } from "../domain.ts";
 import type {
   PluginAgentSnapshot,
   PluginFrontendContext,
@@ -89,9 +89,7 @@ function messageText(message: PluginAgentSnapshot["messages"][number] | PluginAg
   if (typeof content === "string") return content.trim() || null;
   if (!Array.isArray(content)) return null;
   const text = content
-    .filter((part) => part !== null && typeof part === "object")
-    .filter((part) => part.type === "text" && typeof part.text === "string")
-    .map((part) => part.type === "text" && typeof part.text === "string" ? part.text : "")
+    .flatMap((part) => part !== null && typeof part === "object" && part.type === "text" && typeof part.text === "string" ? [part.text] : [])
     .join("\n")
     .trim();
   return text || null;
@@ -989,7 +987,7 @@ export function createArchitectPane(
                   error.hidden = true;
                   save.update({ disabled: true, label: "Saving…" });
                   try {
-                    await ctx.call<{ item: import("../domain.ts").WorkspaceItem }>("workspace.saveSource", {
+                    await ctx.call<{ item: WorkspaceItem }>("workspace.saveSource", {
                       pathId: target.path.id,
                       name,
                       markdown,

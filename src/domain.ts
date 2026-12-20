@@ -8,7 +8,7 @@
  */
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-export type JsonRecord = Record<string, unknown>;
+export type JsonRecord = { [key: string]: JsonValue };
 
 export const NODE_TYPES = ["holistic", "concept", "contrast", "skill", "checkpoint", "bridge"] as const;
 export type NodeType = (typeof NODE_TYPES)[number];

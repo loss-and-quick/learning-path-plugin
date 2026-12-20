@@ -22,6 +22,7 @@ export interface PathChangedNotification {
   readonly errorId?: string;
   readonly pivotId?: string;
   readonly chatId?: string;
+  readonly change?: string;
   readonly updatedAt?: string;
 }
 

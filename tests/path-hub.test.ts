@@ -815,6 +815,8 @@ test("document upload surfaces conversion errors without saving and saves on suc
     pickFile(input, file, "input");
     const status = () => fixture.root.querySelector<HTMLElement>(".lp-upload-status")!;
     assert.match(status().textContent ?? "", /Converting broken\.pdf/);
+    fire(input, "change");
+    assert.match(status().textContent ?? "", /Converting broken\.pdf/);
     await fixture.flush();
     assert.equal(status().dataset.state, "error");
     assert.match(status().textContent ?? "", /Could not use broken\.pdf/);

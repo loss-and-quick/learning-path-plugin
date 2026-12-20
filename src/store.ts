@@ -5,6 +5,7 @@
  *   learning-paths.json      legacy path records, migrated into paths/ on open
  *   settings.json            versioned plugin settings
  *   architect.json           chosen Architect model (needed to re-register)
+ *   architect-approvals.json approved workspace proposal ids per conversation
  *   sources/<sourceId>.md    converted learner uploads (UUID names only)
  *   sources/index.json       versioned upload metadata, for hash deduplication
  *   workspaces/<pathId>/manifest.json  versioned per-path workspace index
@@ -74,6 +75,11 @@ export const SOURCE_INDEX_FILE = "index.json";
 export const WORKSPACES_DIRECTORY = "workspaces";
 export const WORKSPACE_MANIFEST_FILE = "manifest.json";
 export const WORKSPACE_FILES_DIRECTORY = "files";
+export const ARCHITECT_APPROVALS_FILE = "architect-approvals.json";
+/** Approved workspace proposals are remembered per conversation, newest last;
+ * older ids fall off so the file stays bounded. */
+export const MAX_APPROVED_PROPOSALS_PER_CONVERSATION = 100;
+const MAX_TOOL_CALL_ID_LENGTH = 256;
 /** Frontend conversion is bounded; this is the backend's own last line of defence. */
 export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 
@@ -152,6 +158,14 @@ interface ArchitectFile {
   readonly schemaVersion: number;
   readonly revision: number;
   readonly model: ArchitectModelConfig;
+}
+
+/** Approved workspace proposals per Architect conversation. Additive: an
+ * absent file is an empty map, unknown fields are ignored on read. */
+interface ArchitectApprovalsFile {
+  readonly schemaVersion: number;
+  readonly revision: number;
+  readonly approvals: Readonly<Record<string, readonly string[]>>;
 }
 
 function readJsonFile(filename: string): unknown | undefined {
@@ -305,6 +319,84 @@ function assertConversationId(value: unknown): string {
     throw new StoreError("io", "Invalid conversation ID: expected a non-blank string of at most 128 characters.");
   }
   return value;
+}
+
+function assertToolCallId(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    value.trim().length === 0 ||
+    value !== value.trim() ||
+    value.length > MAX_TOOL_CALL_ID_LENGTH
+  ) {
+    throw new StoreError(
+      "io",
+      `Invalid tool call ID: expected a non-blank string of at most ${MAX_TOOL_CALL_ID_LENGTH} characters.`,
+    );
+  }
+  return value;
+}
+
+/** Validate the approvals map: conversation ids key lists of tool call ids.
+ * Unknown fields of the enclosing record are ignored by the caller. */
+function parseApprovals(raw: unknown, filename: string): Record<string, string[]> {
+  if (raw === undefined) return {};
+  if (!isRecord(raw)) {
+    throw new StoreError(
+      "corrupt",
+      `Learning Path data at ${filename} is corrupt: approvals must be an object. No data was changed.`,
+    );
+  }
+  const result: Record<string, string[]> = {};
+  for (const [conversationId, entries] of Object.entries(raw)) {
+    if (
+      conversationId.trim().length === 0 ||
+      conversationId !== conversationId.trim() ||
+      conversationId.length > 128
+    ) {
+      throw new StoreError(
+        "corrupt",
+        `Learning Path data at ${filename} is corrupt: invalid conversation id in approvals. No data was changed.`,
+      );
+    }
+    if (!Array.isArray(entries)) {
+      throw new StoreError(
+        "corrupt",
+        `Learning Path data at ${filename} is corrupt: approvals[${JSON.stringify(conversationId)}] must be an array. No data was changed.`,
+      );
+    }
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (
+        typeof entry !== "string" ||
+        entry.trim().length === 0 ||
+        entry !== entry.trim() ||
+        entry.length > MAX_TOOL_CALL_ID_LENGTH
+      ) {
+        throw new StoreError(
+          "corrupt",
+          `Learning Path data at ${filename} is corrupt: invalid tool call id in approvals[${JSON.stringify(conversationId)}]. No data was changed.`,
+        );
+      }
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        deduped.push(entry);
+      }
+    }
+    if (deduped.length > 0) result[conversationId] = deduped;
+  }
+  return result;
+}
+
+function loadArchitectApprovalsFile(filename: string): { approvals: Record<string, string[]>; revision: number } {
+  const raw = readJsonFile(filename);
+  if (raw === undefined) return { approvals: {}, revision: 0 };
+  const envelope = decodeEnvelope(raw, STORE_SCHEMA_VERSION);
+  if (!envelope.ok) throw storeFormatFailure(filename, envelope.issues);
+  return {
+    approvals: parseApprovals(envelope.value.record.approvals, filename),
+    revision: envelope.value.revision,
+  };
 }
 
 function parseConversationSources(
@@ -497,6 +589,13 @@ export interface LearningPathStore {
   /** The explicit model the Path Architect definition is registered with. */
   architectModel(): ArchitectModelConfig | null;
   saveArchitectModel(value: unknown): ArchitectModelConfig;
+  /** Approved workspace proposal tool call ids for one Architect conversation,
+   * oldest first. Empty for an unknown conversation or old data. */
+  approvals(conversationId: string): readonly string[];
+  isProposalApproved(conversationId: string, toolCallId: string): boolean;
+  /** Atomically append one approval, keeping the newest
+   * MAX_APPROVED_PROPOSALS_PER_CONVERSATION ids; a repeat is a no-op. */
+  markProposalApproved(conversationId: string, toolCallId: string): void;
   /** Stored uploads with metadata; unindexed `.md` files are listed too. */
   sources(): readonly UploadedSourceReference[];
   /** Live uploaded sources explicitly attached to one Architect conversation. */
@@ -573,6 +672,7 @@ export function openLearningPathStore(dataDirectory: string): LearningPathStore 
   const backupPathsFilename = path.join(directory, LEARNING_PATHS_BACKUP_FILE);
   const settingsFilename = path.join(directory, SETTINGS_FILE);
   const architectFilename = path.join(directory, ARCHITECT_FILE);
+  const approvalsFilename = path.join(directory, ARCHITECT_APPROVALS_FILE);
   const sourcesDirectory = path.join(directory, SOURCES_DIRECTORY);
 
   const ensurePathsDirectory = (): void => {
@@ -651,6 +751,7 @@ export function openLearningPathStore(dataDirectory: string): LearningPathStore 
 
   let settingsState = loadSettingsFile(settingsFilename);
   let architectState = loadArchitectFile(architectFilename);
+  let approvalsState = loadArchitectApprovalsFile(approvalsFilename);
   let sourceState = loadSourceIndex(sourcesDirectory);
 
   if (legacyState) {
@@ -1133,6 +1234,36 @@ export function openLearningPathStore(dataDirectory: string): LearningPathStore 
     },
 
     architectModel: () => architectState.model,
+
+    approvals(conversationId) {
+      const id = assertConversationId(conversationId);
+      return approvalsState.approvals[id] ?? [];
+    },
+
+    isProposalApproved(conversationId, toolCallId) {
+      const id = assertConversationId(conversationId);
+      const toolId = assertToolCallId(toolCallId);
+      return (approvalsState.approvals[id] ?? []).includes(toolId);
+    },
+
+    markProposalApproved(conversationId, toolCallId) {
+      const id = assertConversationId(conversationId);
+      const toolId = assertToolCallId(toolCallId);
+      const existing = approvalsState.approvals[id] ?? [];
+      if (existing.includes(toolId)) return;
+      const next = [...existing, toolId].slice(-MAX_APPROVED_PROPOSALS_PER_CONVERSATION);
+      const approvals = { ...approvalsState.approvals, [id]: next };
+      const revision = approvalsState.revision + 1;
+      atomicWrite(
+        approvalsFilename,
+        serialize({
+          schemaVersion: STORE_SCHEMA_VERSION,
+          revision,
+          approvals,
+        } satisfies ArchitectApprovalsFile),
+      );
+      approvalsState = { approvals, revision };
+    },
 
     saveArchitectModel(value) {
       const parsed = parseArchitectModel(value);

@@ -6,9 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { DomainValidationError } from "../src/domain.ts";
 import {
+  ARCHITECT_APPROVALS_FILE,
   ARCHITECT_FILE,
   LEARNING_PATHS_BACKUP_FILE,
   LEARNING_PATHS_FILE,
+  MAX_APPROVED_PROPOSALS_PER_CONVERSATION,
   PATHS_DIRECTORY,
   SETTINGS_FILE,
   SOURCES_DIRECTORY,
@@ -1062,4 +1064,41 @@ test("syncWorkspaceFromFiles never follows symlinks and never deletes on a missi
   const afterRemoval = store.syncWorkspaceFromFiles(makePath().id);
   assert.equal(afterRemoval.changed, false);
   assert.equal(store.workspace(makePath().id)!.items.length, 1, "the entry survives a missing file");
+});
+
+test("workspace proposal approvals persist per conversation, cap to the newest and ignore unknown fields", (t) => {
+  const dir = directory(t);
+  const store = openLearningPathStore(dir);
+  assert.deepEqual(store.approvals("chat-1"), [], "an absent file is an empty map");
+  assert.equal(store.isProposalApproved("chat-1", "call-1"), false);
+  store.markProposalApproved("chat-1", "call-1");
+  store.markProposalApproved("chat-1", "call-1");
+  store.markProposalApproved("chat-2", "call-9");
+  assert.deepEqual(store.approvals("chat-1"), ["call-1"], "a repeat is a no-op");
+  assert.equal(store.isProposalApproved("chat-1", "call-1"), true);
+  assert.equal(store.isProposalApproved("chat-2", "call-1"), false);
+
+  const reopened = openLearningPathStore(dir);
+  assert.deepEqual(reopened.approvals("chat-1"), ["call-1"]);
+  assert.equal(reopened.isProposalApproved("chat-2", "call-9"), true);
+
+  for (let index = 0; index < MAX_APPROVED_PROPOSALS_PER_CONVERSATION + 5; index++) {
+    reopened.markProposalApproved("chat-1", `call-${index}`);
+  }
+  const kept = reopened.approvals("chat-1");
+  assert.equal(kept.length, MAX_APPROVED_PROPOSALS_PER_CONVERSATION);
+  assert.equal(kept.at(-1), `call-${MAX_APPROVED_PROPOSALS_PER_CONVERSATION + 4}`);
+  assert.equal(kept.includes("call-1"), false, "the oldest ids fall off");
+  assert.deepEqual(reopened.approvals("chat-2"), ["call-9"], "another conversation is untouched");
+
+  const filename = path.join(dir, ARCHITECT_APPROVALS_FILE);
+  const envelope = JSON.parse(fs.readFileSync(filename, "utf8"));
+  fs.writeFileSync(filename, JSON.stringify({ ...envelope, extra: true }));
+  assert.deepEqual(openLearningPathStore(dir).approvals("chat-1"), kept, "unknown fields are ignored");
+
+  fs.writeFileSync(filename, JSON.stringify({ schemaVersion: 1, revision: 1, approvals: { "chat-1": [42] } }));
+  assert.throws(
+    () => openLearningPathStore(dir),
+    (error) => error instanceof StoreError && error.code === "corrupt",
+  );
 });

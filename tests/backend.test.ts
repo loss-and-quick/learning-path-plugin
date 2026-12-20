@@ -965,6 +965,28 @@ test("a rejected send releases its lease so the next send can run", async (t) =>
   await h.call("architect.abort", { id: chatId });
 });
 
+test("a send rejected while attaching sources releases its lease", async (t) => {
+  const h = host(t);
+  const chatId = await createConversation(h);
+  const other = await createConversation(h);
+
+  await assert.rejects(
+    h.call("architect.send", {
+      id: chatId,
+      text: "With a phantom source",
+      requestId: "attach-fails-1",
+      sourceIds: ["0f8fad5b-d9cb-469f-a165-70867728950e"],
+    }),
+    /Unknown uploaded source/,
+  );
+  const next = await h.call<{ conversation: { id: string; status: string } }>("architect.send", {
+    id: other, text: "Accepted", requestId: "attach-fails-2",
+  });
+  assert.equal(next.conversation.id, other);
+  assert.equal(next.conversation.status, "running");
+  await h.call("architect.abort", { id: other });
+});
+
 test("retrying an accepted request id keeps the lease without resubmitting", async (t) => {
   const h = host(t);
   const chatId = await createConversation(h);

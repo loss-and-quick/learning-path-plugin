@@ -1620,10 +1620,10 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     // alone owns the lease; a same-conversation busy send owns nothing and so
     // can never clear the run it collided with.
     const lease = running === null ? runGate.reserve(id, existing.definitionId, requestId) : null;
-    if (sourceIds.length > 0) store.attachConversationSources(id, sourceIds);
     debug("architect.send.request", { id, requestId, characters: text.length });
     let conversation: PluginAgentSnapshot;
     try {
+      if (sourceIds.length > 0) store.attachConversationSources(id, sourceIds);
       conversation = await ctx.agents.send(id, text, { requestId, purpose: "user" });
     } catch (error) {
       runGate.release(lease);

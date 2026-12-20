@@ -14,6 +14,7 @@
  * a notification payload as data.
  */
 import type {
+  PluginAgentSnapshot,
   PluginFrontendContext,
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
@@ -855,6 +856,36 @@ export function mountPathHub(
     }
   }
 
+  /** The conversation an empty pane should recover: a generation still
+   * running on the backend must survive a remount (a tab switch rebuilds the
+   * view with conversation=null). The selected path's own chat wins when it
+   * is the one running; otherwise the most recently updated running
+   * conversation — a new-path draft no path has claimed yet. */
+  async function findRunningConversation(token: number): Promise<PluginAgentSnapshot | null> {
+    if (disposed || signal.aborted) return null;
+    try {
+      const result = await ctx.call<{ conversations: readonly PluginAgentSnapshot[] }>(
+        "architect.list",
+      );
+      if (!live(token)) return null;
+      const running = (result.conversations ?? []).filter(
+        (candidate) => candidate.status === "running",
+      );
+      const claimedChatId = path?.architectChatId ?? null;
+      const preferred = claimedChatId
+        ? running.find((candidate) => candidate.id === claimedChatId)
+        : undefined;
+      return (
+        preferred ??
+        [...running].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ??
+        null
+      );
+    } catch {
+      // Rediscovery is best-effort: the ordinary auto-load still runs.
+      return null;
+    }
+  }
+
   async function refreshChatStatuses(token: number, pathId: string): Promise<void> {
     if (disposed || signal.aborted) return;
     try {
@@ -916,6 +947,33 @@ export function mountPathHub(
       showError(null);
       renderAll();
 
+      // A remount starts with an empty pane, so a generation still running
+      // on the backend — including a new-path draft no path has claimed yet —
+      // is recovered instead of being lost behind the tab switch: the
+      // running transcript and its Abort control come back with the pane
+      // open. Only an empty pane is refilled this way; a conversation
+      // already in the pane (a draft or one the learner closed) is never
+      // stolen, and once recovered the pane is no longer empty, so refresh
+      // ticks keep it live without re-running the search.
+      let recoveredRunning = false;
+      if (pane.conversationId() === null && !pane.isNewDraft()) {
+        const running = await findRunningConversation(token);
+        // Discovery is async: do not overwrite a draft, refinement, or newer
+        // refresh that became authoritative while the list read was in flight.
+        if (running && live(token) && pane.conversationId() === null && !pane.isNewDraft()) {
+          const recovered = await pane.load(running.id);
+          // A successful load owns the pane even when this particular refresh
+          // went stale while it was in flight; another learner choice wins
+          // whenever it replaced the recovered conversation first.
+          if (recovered && pane.conversationId() === recovered.id) {
+            architectOpen = true;
+            recoveredRunning = recovered.status === "running";
+            if (recoveredRunning && path) autoLoadedPathId = path.id;
+            renderHeader();
+          }
+        }
+      }
+
       // Background refreshes sync the pane to the selected path's
       // conversation, but never steal a conversation no path claims: a
       // new-path run in progress keeps the screen until it saves (or the
@@ -923,10 +981,21 @@ export function mountPathHub(
       const paneChat = pane.conversationId();
       const paneClaimed =
         paneChat === null || summaries.some((entry) => entry.architectChatId === paneChat);
-      if (path?.architectChatId && paneClaimed && !pane.isNewDraft() && path.id !== autoLoadedPathId) {
+      if (
+        path?.architectChatId &&
+        paneClaimed &&
+        !pane.isNewDraft() &&
+        path.id !== autoLoadedPathId &&
+        !recoveredRunning
+      ) {
         autoLoadedPathId = path.id;
         if (paneChat !== path.architectChatId) {
-          await pane.load(path.architectChatId);
+          const loaded = await pane.load(path.architectChatId);
+          // A conversation that is still generating reopens the pane: the
+          // transcript and the Abort control belong on screen.
+          if (live(token) && loaded?.status === "running") {
+            architectOpen = true;
+          }
         }
         // The conversation id drives the toggle label; repaint once it is in.
         renderHeader();

@@ -7,7 +7,12 @@
  * Host controls used here:
  * - `ctx.ui.mountStandardComposer` for the model/thinking/composer/dictation set;
  * - `ctx.ui.mountMarkdown` for every assistant turn;
- * - `ctx.ui.mountButton` for the PDF/UTF-8 upload trigger.
+ * - `ctx.ui.mountButton` for dialog actions.
+ * The upload triggers are native `<label>`-wrapped file inputs instead of host
+ * buttons: the host button bridge loses the transient activation a file
+ * picker needs (its click opens nothing in the Electron host), while a label
+ * forwards the learner's real click to its own input. One input per flow, so
+ * the mode is a property of the control, never of the click that opened it.
  * All handles are scoped to the per-mount `AbortSignal` and disposed on unmount.
  */
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -26,8 +31,9 @@ export interface ArchitectPane {
   readonly element: HTMLElement;
   /** Open a fresh draft so the learner can choose a model before the first send. */
   startNew(): void;
-  /** Re-read one conversation snapshot after a notification or resync. */
-  load(conversationId: string): Promise<void>;
+  /** Load one conversation snapshot; null when the read failed or the pane
+   * went away first, so callers can react to the loaded status. */
+  load(conversationId: string): Promise<PluginAgentSnapshot | null>;
   /** Apply a change notification: when the committed history is unchanged
    * (`messageCount` matches), read only live progress; otherwise reload. */
   refresh(conversationId: string, messageCount?: number): Promise<void>;
@@ -139,20 +145,40 @@ export function createArchitectPane(
   root.append(log);
 
   const uploadRow = element(document, "div", "lp-upload-row");
-  const uploadHost = element(document, "span", "lp-button-host");
-  uploadRow.append(uploadHost);
-  const workspaceUploadHost = element(document, "span", "lp-button-host");
-  uploadRow.append(workspaceUploadHost);
   const uploadStatus = element(document, "p", "lp-upload-status");
   uploadStatus.setAttribute("role", "status");
   uploadStatus.setAttribute("aria-live", "polite");
+
+  /** One native label-wrapped file input per upload flow. The label is the
+   * visible button (the shared .lp-btn classes), and clicking it activates
+   * its own input with real user activation — no JS `.click()` anywhere. */
+  const filePicker = (
+    text: string,
+    inputLabel: string,
+    title?: string,
+  ): { label: HTMLLabelElement; input: HTMLInputElement } => {
+    const label = element(document, "label", "lp-btn lp-btn-outline lp-btn-sm");
+    label.textContent = text;
+    if (title) label.title = title;
+    const input = element(document, "input", "lp-file-input lp-architect-file-input");
+    input.type = "file";
+    input.accept = UPLOAD_ACCEPT_TYPES;
+    input.setAttribute("aria-label", inputLabel);
+    label.append(input);
+    uploadRow.append(label);
+    return { label, input };
+  };
+
+  const sourcesPicker = filePicker(
+    "Upload PDF or text",
+    "Upload a PDF or UTF-8 text source",
+  );
+  const workspacePicker = filePicker(
+    "Add to workspace",
+    "Add a PDF or text document to the selected path's workspace",
+    "Convert a PDF or text document and file it in the selected path's workspace, linked to a node",
+  );
   uploadRow.append(uploadStatus);
-  const fileInput = element(document, "input", "lp-file-input");
-  fileInput.type = "file";
-  fileInput.accept = UPLOAD_ACCEPT_TYPES;
-  fileInput.hidden = true;
-  fileInput.setAttribute("aria-label", "Upload a PDF or UTF-8 text source");
-  uploadRow.append(fileInput);
   root.append(uploadRow);
 
   const attachedRow = element(document, "div", "lp-attached-sources");
@@ -187,44 +213,50 @@ export function createArchitectPane(
    * corpus flow) or the workspace filing flow. */
   let uploadMode: "sources" | "workspace" = "sources";
 
-  const uploadButton = ctx.ui.mountButton(
-    uploadHost,
-    {
-      label: "Upload PDF or text",
-      variant: "outline",
-      size: "sm",
-      onClick: () => {
-        if (!signal.aborted && !disposed && !uploading) {
-          uploadMode = "sources";
-          fileInput.click();
-        }
-      },
-    },
-    { signal },
-  );
-  const workspaceUploadButton = ctx.ui.mountButton(
-    workspaceUploadHost,
-    {
-      label: "Add to workspace",
-      variant: "outline",
-      size: "sm",
-      title: "Convert a PDF or text document and file it in the selected path's workspace, linked to a node",
-      onClick: () => {
-        if (!signal.aborted && !disposed && !uploading) {
-          uploadMode = "workspace";
-          fileInput.click();
-        }
-      },
-    },
-    { signal },
-  );
-
   const busy = (): boolean => creating || sending || conversation?.status === "running";
 
   function clearUploadStatus(): void {
     uploadStatus.textContent = "";
     uploadStatus.className = "lp-upload-status";
     delete uploadStatus.dataset.state;
+  }
+
+  /** Dismissing the picker without a file is an outcome, not silence: the
+   * status line says so, in the neutral voice of an honest no-op. */
+  function reportNoFileChosen(): void {
+    uploadStatus.textContent = "No file chosen.";
+    uploadStatus.className = "lp-upload-status";
+    delete uploadStatus.dataset.state;
+  }
+
+  /** A change on one picker: the mode is a property of the input that fired,
+   * a change carrying no file is reported, and the selection is read before
+   * the input resets so the same file can be picked again later. */
+  function onFilesChosen(input: HTMLInputElement, mode: "sources" | "workspace"): void {
+    if (signal.aborted || disposed) return;
+    uploadMode = mode;
+    const file = input.files?.item(0) ?? null;
+    input.value = "";
+    if (file) {
+      void uploadFile(file);
+      return;
+    }
+    reportNoFileChosen();
+  }
+
+  /** Both pickers lock while a conversion is in flight: the native inputs
+   * disable, and the labels go inert with an honest disabled look. */
+  function setUploadControlsDisabled(disabled: boolean): void {
+    for (const { label, input } of [sourcesPicker, workspacePicker]) {
+      input.disabled = disabled;
+      if (disabled) {
+        label.setAttribute("aria-disabled", "true");
+        label.setAttribute("inert", "");
+      } else {
+        label.removeAttribute("aria-disabled");
+        label.removeAttribute("inert");
+      }
+    }
   }
 
   function addAttachedSource(source: AttachedSource): void {
@@ -594,8 +626,8 @@ export function createArchitectPane(
     }
   }
 
-  async function load(conversationId: string): Promise<void> {
-    if (signal.aborted || disposed) return;
+  async function load(conversationId: string): Promise<PluginAgentSnapshot | null> {
+    if (signal.aborted || disposed) return null;
     const version = ++loadVersion;
     try {
       const result = await ctx.call<{
@@ -604,17 +636,19 @@ export function createArchitectPane(
       }>("architect.get", {
         id: conversationId,
       });
-      if (signal.aborted || disposed || version !== loadVersion) return;
+      if (signal.aborted || disposed || version !== loadVersion) return null;
       model = undefined;
       thinking = undefined;
       newDraft = false;
       clearUploadStatus();
       setAttachedSources(Array.isArray(result.sources) ? result.sources : []);
       setConversation(result.conversation);
+      return result.conversation;
     } catch (problem) {
-      if (signal.aborted || disposed || version !== loadVersion) return;
+      if (signal.aborted || disposed || version !== loadVersion) return null;
       error = `Could not load the Architect conversation: ${errorMessage(problem)}`;
       renderStatus();
+      return null;
     }
   }
 
@@ -622,7 +656,8 @@ export function createArchitectPane(
     if (signal.aborted || disposed) return;
     const current = conversation;
     if (!current || current.id !== conversationId || messageCount !== current.messages.length) {
-      return load(conversationId);
+      await load(conversationId);
+      return;
     }
     const version = ++loadVersion;
     try {
@@ -633,7 +668,8 @@ export function createArchitectPane(
       const progress = result.progress;
       // History moved on (or the conversation changed) between the hint and the read.
       if (conversation !== current || progress.messageCount !== current.messages.length) {
-        return load(conversationId);
+        await load(conversationId);
+        return;
       }
       const { partial: _partial, error: _error, ...committed } = current;
       setConversation({
@@ -719,8 +755,7 @@ export function createArchitectPane(
   async function uploadFile(file: File): Promise<void> {
     if (signal.aborted || disposed || uploading) return;
     uploading = true;
-    uploadButton.update({ label: "Upload PDF or text", disabled: true });
-    workspaceUploadButton.update({ label: "Add to workspace", disabled: true });
+    setUploadControlsDisabled(true);
     renderAttachedSources();
     uploadStatus.className = "lp-upload-status";
     delete uploadStatus.dataset.state;
@@ -733,8 +768,7 @@ export function createArchitectPane(
     } finally {
       uploading = false;
       if (!signal.aborted && !disposed) {
-        uploadButton.update({ disabled: false });
-        workspaceUploadButton.update({ disabled: false });
+        setUploadControlsDisabled(false);
         renderAttachedSources();
       }
     }
@@ -910,13 +944,16 @@ export function createArchitectPane(
     });
   }
 
-  const onFileChange = (): void => {
+  const onSourcesChange = (): void => onFilesChosen(sourcesPicker.input, "sources");
+  const onWorkspaceChange = (): void => onFilesChosen(workspacePicker.input, "workspace");
+  const onPickerCancel = (): void => {
     if (signal.aborted || disposed) return;
-    const file = fileInput.files?.item(0) ?? null;
-    fileInput.value = "";
-    if (file) void uploadFile(file);
+    reportNoFileChosen();
   };
-  fileInput.addEventListener("change", onFileChange, { signal });
+  sourcesPicker.input.addEventListener("change", onSourcesChange, { signal });
+  workspacePicker.input.addEventListener("change", onWorkspaceChange, { signal });
+  sourcesPicker.input.addEventListener("cancel", onPickerCancel, { signal });
+  workspacePicker.input.addEventListener("cancel", onPickerCancel, { signal });
 
   composerHandle = ctx.ui.mountStandardComposer(composerHost, composerProps(), { signal });
   updateComposer();
@@ -936,9 +973,11 @@ export function createArchitectPane(
     dispose() {
       if (disposed) return;
       disposed = true;
-      fileInput.removeEventListener("change", onFileChange);
+      sourcesPicker.input.removeEventListener("change", onSourcesChange);
+      workspacePicker.input.removeEventListener("change", onWorkspaceChange);
+      sourcesPicker.input.removeEventListener("cancel", onPickerCancel);
+      workspacePicker.input.removeEventListener("cancel", onPickerCancel);
       clearMessages();
-      uploadButton.dispose();
       composerHandle?.dispose();
       composerHandle = null;
       root.remove();

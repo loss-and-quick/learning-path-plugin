@@ -638,6 +638,18 @@
   font-size: 0.7rem;
 }
 
+/* A button-like label locked mid-upload: the look of a disabled control,
+ * with no hover state to promise interaction it cannot deliver. */
+.lp-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lp-btn[aria-disabled="true"]:hover {
+  background: transparent;
+  border-color: var(--border, #d4d4d8);
+}
+
 /* Node cards: the roadmap lanes' one card pattern -------------------------- */
 
 .lp-node-card {
@@ -1045,6 +1057,27 @@ details.lp-chat-reasoning > summary {
 
 .lp-file-input {
   display: none;
+}
+
+/* Architect pickers stay keyboard reachable while their labels carry the
+ * visible button treatment; workspace's picker remains hidden chrome. */
+.lp-architect-file-input {
+  display: block;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.lp-btn:focus-within {
+  outline: 2px solid var(--ring, #6366f1);
+  outline-offset: 2px;
 }
 
 .lp-attached-sources {

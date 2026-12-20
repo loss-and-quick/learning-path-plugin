@@ -619,6 +619,10 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
           sources: sourcesFor(created.id),
         } as T);
       }
+      case "architect.list":
+        return Promise.resolve({
+          conversations: [...conversations.values()].map((conversation) => structuredClone(conversation)),
+        } as T);
       case "architect.get": {
         const found = conversations.get(value.id);
         if (!found) return Promise.reject(new Error(`Unknown conversation: ${String(value.id)}`));

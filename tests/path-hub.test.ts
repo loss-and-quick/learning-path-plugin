@@ -35,6 +35,31 @@ function liveButtons(fixture: ViewFixture): MountRecord[] {
   return fixture.all("mountButton");
 }
 
+/** The Architect pane's two native upload controls: one label-wrapped file
+ * input per flow, in DOM order (sources first, workspace second). */
+function uploadControls(root: HTMLElement): {
+  sourcesLabel: HTMLLabelElement;
+  sourcesInput: HTMLInputElement;
+  workspaceLabel: HTMLLabelElement;
+  workspaceInput: HTMLInputElement;
+} {
+  const labels = [...root.querySelectorAll<HTMLLabelElement>(".lp-upload-row label")];
+  assert.equal(labels.length, 2, "the pane carries one label per upload flow");
+  const [sourcesLabel, workspaceLabel] = labels as [HTMLLabelElement, HTMLLabelElement];
+  const sourcesInput = sourcesLabel.querySelector<HTMLInputElement>('input[type="file"]');
+  const workspaceInput = workspaceLabel.querySelector<HTMLInputElement>('input[type="file"]');
+  assert.ok(sourcesInput, "the sources label wraps its own file input");
+  assert.ok(workspaceInput, "the workspace label wraps its own file input");
+  return { sourcesLabel, sourcesInput, workspaceLabel, workspaceInput };
+}
+
+/** Deliver a picked file the way the host DOM does: through the input's
+ * FileList and a change event. */
+function pickFile(input: HTMLInputElement, file: File | null): void {
+  Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
+  fire(input, "change");
+}
+
 /** A pointer event carrying the fields the bar's drag handler reads; the
  * test double's generic Event carries none of them by default. */
 function pointerEvent(
@@ -85,7 +110,15 @@ test("Path Hub mounts every surface and disposes widgets, roadmap cards and list
     assert.equal(fixture.all("mountMarkdown").length, 1, "the stored Architect turn is rendered as Markdown");
     assert.ok(liveButtons(fixture).some((button) => button.props.label === "Create a Path"));
     assert.ok(liveButtons(fixture).some((button) => button.props.label === "Refine Path"));
-    assert.ok(liveButtons(fixture).some((button) => button.props.label === "Upload PDF or text"));
+    const uploads = uploadControls(container);
+    assert.equal(uploads.sourcesLabel.textContent, "Upload PDF or text");
+    assert.equal(uploads.workspaceLabel.textContent, "Add to workspace");
+    assert.equal(
+      fixture.all("mountButton").filter((button) => button.props.label === "Upload PDF or text" ||
+        button.props.label === "Add to workspace").length,
+      0,
+      "the upload triggers are native labels, not host buttons",
+    );
     assert.ok(fixture.all("mountBadge").length >= 12, "node type and progression badges mount inside the cards");
     assert.match(container.textContent ?? "", /1 of 6 nodes consolidated/);
 
@@ -536,6 +569,116 @@ test("switching paths must not steal the pane from a running new-path conversati
   }
 });
 
+test("a remount recovers an unclaimed running Architect conversation and opens the pane", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    conversations: [
+      snapshot("draft-running", {
+        status: "running",
+        updatedAt: "2026-02-01T00:20:00.000Z",
+        messages: [user("Design a path about castle architecture.")],
+      }),
+    ],
+  });
+  try {
+    const container = await mounted(fixture);
+    const pane = container.querySelector<HTMLElement>(".lp-architect-pane")!;
+    assert.equal(pane.hidden, false, "a generation still running reopens the Architect pane");
+    assert.match(container.textContent ?? "", /Design a path about castle architecture\./);
+    const composer = fixture.find("mountStandardComposer");
+    assert.equal(composer.props.composer.busy, true, "the composer is busy: Abort is back on screen");
+    assert.ok(fixture.calls.some((call) => call.name === "architect.list"),
+      "the empty pane searches for a running conversation");
+    assert.ok(
+      fixture.calls
+        .filter((call) => call.name === "architect.get")
+        .every((call) => (call.input as { id: string }).id === "draft-running"),
+      "the selected path's own (idle) chat is never swapped over the run",
+    );
+
+    // Once recovered, the pane is no longer empty: progress ticks refresh it
+    // without re-running the search.
+    const searches = () => fixture.calls.filter((call) => call.name === "architect.list").length;
+    const searchesAfterMount = searches();
+    const advanced = structuredClone(fixture.conversations.get("draft-running")!);
+    advanced.messages = [...advanced.messages, assistant("First module drafted.")];
+    fixture.conversations.set("draft-running", advanced);
+    fixture.emit("architect-changed", { id: "draft-running", messageCount: 2 });
+    await fixture.flush();
+    assert.equal(searches(), searchesAfterMount, "rediscovery runs only while the pane is empty");
+    assert.ok(
+      fixture.all("mountMarkdown").some((mount) => mount.props.text === "First module drafted."),
+      "the recovered conversation renders its committed reply",
+    );
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a running chat from another path is not replaced by the selected path's idle chat", async () => {
+  const linear = makePath();
+  const geometry = { ...makePath(), id: "path-geometry", title: "Geometry", architectChatId: "chat-geometry" };
+  const fixture = createViewFixture({
+    paths: [linear, geometry],
+    conversations: [
+      snapshot("chat-architect"),
+      snapshot("chat-geometry", {
+        status: "running",
+        updatedAt: "2026-02-01T00:20:00.000Z",
+        messages: [user("Build a geometry path.")],
+      }),
+    ],
+  });
+  try {
+    const container = await mounted(fixture);
+    assert.equal(container.querySelector<HTMLElement>(".lp-architect-pane")!.hidden, false);
+    assert.match(container.textContent ?? "", /Build a geometry path\./);
+    const loads = fixture.calls.filter((call) => call.name === "architect.get");
+    assert.deepEqual(loads.map((call) => call.input), [{ id: "chat-geometry" }],
+      "the recovered run remains in view instead of being replaced by an idle selected chat");
+    assert.equal(fixture.find("mountStandardComposer").props.composer.busy, true);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("the selected path's running chat opens the pane on mount and stays closed once closed", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    conversations: [
+      snapshot("chat-architect", {
+        status: "running",
+        messages: [user("Refine the module order."), assistant("Reordering…")],
+      }),
+    ],
+  });
+  try {
+    const container = await mounted(fixture);
+    const pane = container.querySelector<HTMLElement>(".lp-architect-pane")!;
+    assert.equal(pane.hidden, false, "the path's running conversation opens the pane");
+    assert.match(container.textContent ?? "", /Refine the module order\./);
+    assert.equal(fixture.find("mountStandardComposer").props.composer.busy, true);
+    assert.deepEqual(fixture.calls.find((call) => call.name === "architect.get")?.input, {
+      id: "chat-architect",
+    });
+
+    // Closing the pane is the learner's choice: later refreshes keep it closed
+    // while the hidden conversation keeps refreshing through notifications.
+    await liveButtons(fixture)
+      .find((button) => String(button.props.label).startsWith("Refine Path"))!
+      .props.onClick();
+    await fixture.flush();
+    assert.equal(pane.hidden, true);
+    fixture.emit("paths-changed", { id: path.id });
+    await fixture.flush();
+    assert.equal(pane.hidden, true, "a background refresh never reopens a pane the learner closed");
+  } finally {
+    fixture.restore();
+  }
+});
+
 test("streamed progress re-renders only the live turn, not the committed history", async () => {
   const fixture = createViewFixture({
     paths: [makePath()],
@@ -585,15 +728,13 @@ test("document upload surfaces conversion errors without saving and saves on suc
   const fixture = createViewFixture({ paths: [path], conversations: [snapshot("chat-architect")] });
   try {
     await mounted(fixture);
-    const input = fixture.root.querySelector<HTMLInputElement>('input[type="file"]')!;
-    assert.ok(input, "the Architect surface owns a native file picker");
+    const { sourcesInput: input } = uploadControls(fixture.root);
     const file = new File(["not text"], "broken.pdf", { type: "application/pdf" });
 
     fixture.toMarkdown = async () => {
       throw new Error("Only UTF-8 text or a valid PDF can be converted.");
     };
-    Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
-    fire(input, "change");
+    pickFile(input, file);
     await fixture.flush();
 
     const status = () => fixture.root.querySelector<HTMLElement>(".lp-upload-status")!;
@@ -610,8 +751,7 @@ test("document upload surfaces conversion errors without saving and saves on suc
       markdown: "# Book\n\nConverted content.",
       notices: ["Page 2 was image-only and was skipped."],
     });
-    Object.defineProperty(input, "files", { configurable: true, value: { item: () => good } });
-    fire(input, "change");
+    pickFile(input, good);
     await fixture.flush();
 
     assert.deepEqual(fixture.uploaded, [{ name: "book.md", markdown: "# Book\n\nConverted content." }]);
@@ -636,12 +776,11 @@ test("uploads are scoped to the current draft/conversation and cleared when star
   });
   try {
     await mounted(fixture);
-    const input = fixture.root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const { sourcesInput: input } = uploadControls(fixture.root);
     const upload = async (name: string, markdown: string) => {
       const file = new File([markdown], name, { type: "text/markdown" });
       fixture.toMarkdown = async () => ({ name, markdown, notices: [] });
-      Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
-      fire(input, "change");
+      pickFile(input, file);
       await fixture.flush();
     };
     const chipNames = () =>
@@ -715,6 +854,70 @@ test("uploads are scoped to the current draft/conversation and cleared when star
     await refine.props.onClick();
     await fixture.flush();
     assert.deepEqual(chipNames(), ["stay-with-old.md"]);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("upload pickers report a cancelled or empty selection instead of staying silent", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({ paths: [path], conversations: [snapshot("chat-architect")] });
+  try {
+    await mounted(fixture);
+    const { sourcesLabel, sourcesInput, workspaceLabel, workspaceInput } = uploadControls(fixture.root);
+    assert.ok(sourcesLabel.contains(sourcesInput), "each label wraps its own input");
+    assert.ok(workspaceLabel.contains(workspaceInput), "each label wraps its own input");
+    const status = () => fixture.root.querySelector<HTMLElement>(".lp-upload-status")!;
+
+    // Cancelling the picker without a choice says so instead of silence.
+    fire(sourcesInput, "cancel");
+    assert.match(status().textContent ?? "", /No file chosen/);
+    assert.equal(status().dataset.state, undefined, "a no-op stays neutral");
+
+    // A change carrying no file is equally honest.
+    status().textContent = "Earlier result.";
+    pickFile(sourcesInput, null);
+    assert.match(status().textContent ?? "", /No file chosen/);
+    assert.equal(fixture.calls.filter((call) => call.name === "sources.save").length, 0);
+    status().textContent = "Earlier result.";
+    fire(workspaceInput, "cancel");
+    assert.match(status().textContent ?? "", /No file chosen/);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("both upload pickers lock while a conversion is in flight and unlock after it lands", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({ paths: [path], conversations: [snapshot("chat-architect")] });
+  try {
+    await mounted(fixture);
+    const { sourcesLabel, sourcesInput, workspaceLabel, workspaceInput } = uploadControls(fixture.root);
+    let release: (() => void) | null = null;
+    fixture.toMarkdown = () =>
+      new Promise((resolve) => {
+        release = () => resolve({ name: "slow.md", markdown: "# Slow", notices: [] });
+      });
+
+    pickFile(sourcesInput, new File(["# Slow"], "slow.md", { type: "text/markdown" }));
+    await fixture.flush();
+
+    for (const label of [sourcesLabel, workspaceLabel]) {
+      assert.equal(label.getAttribute("aria-disabled"), "true", "the label reads as disabled");
+      assert.equal(label.hasAttribute("inert"), true, "the label cannot be activated");
+    }
+    assert.equal(sourcesInput.disabled, true, "the busy input refuses picks");
+    assert.equal(workspaceInput.disabled, true, "the other flow's input refuses picks too");
+
+    release!();
+    await fixture.flush();
+    for (const label of [sourcesLabel, workspaceLabel]) {
+      assert.equal(label.getAttribute("aria-disabled"), null);
+      assert.equal(label.hasAttribute("inert"), false);
+    }
+    assert.equal(sourcesInput.disabled, false);
+    assert.equal(workspaceInput.disabled, false);
+    assert.match(fixture.root.querySelector<HTMLElement>(".lp-upload-status")!.textContent ?? "", /Added slow\.md/);
   } finally {
     fixture.restore();
   }
@@ -1130,20 +1333,18 @@ test("Add to workspace converts the document and files it linked grounds to the 
   const fixture = createViewFixture({ paths: [path] });
   try {
     await mounted(fixture);
-    const button = liveButtons(fixture).find((record) => record.props.label === "Add to workspace");
-    assert.ok(button, "the Architect surface carries the workspace upload affordance");
+    const { workspaceLabel, workspaceInput } = uploadControls(fixture.root);
+    assert.equal(workspaceLabel.textContent, "Add to workspace",
+      "the Architect surface carries the workspace upload affordance");
+    assert.ok(/workspace/.test(workspaceLabel.title),
+      "the filing affordance keeps its explanation");
 
-    await button!.props.onClick();
-    const input = fixture.root.querySelector<HTMLInputElement>('input[type="file"]')!;
-    assert.ok(input, "the affordance opens the shared native file picker");
     fixture.toMarkdown = async () => ({
       name: "paper.md",
       markdown: "# Paper\n\nConverted text.",
       notices: ["One image-only page was skipped."],
     });
-    const file = new File(["# Paper"], "paper.md", { type: "text/markdown" });
-    Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
-    fire(input, "change");
+    pickFile(workspaceInput, new File(["# Paper"], "paper.md", { type: "text/markdown" }));
     await fixture.flush();
     await fixture.flush();
 
@@ -1185,13 +1386,8 @@ test("Add to workspace without a selected path declines in the status line", asy
   const fixture = createViewFixture({});
   try {
     await mounted(fixture);
-    const button = liveButtons(fixture).find((record) => record.props.label === "Add to workspace");
-    assert.ok(button, "the affordance stays available so it can explain itself");
-    await button!.props.onClick();
-    const input = fixture.root.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const file = new File(["# Paper"], "paper.md", { type: "text/markdown" });
-    Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
-    fire(input, "change");
+    const { workspaceInput } = uploadControls(fixture.root);
+    pickFile(workspaceInput, new File(["# Paper"], "paper.md", { type: "text/markdown" }));
     await fixture.flush();
 
     const status = () => fixture.root.querySelector<HTMLElement>(".lp-upload-status")!;

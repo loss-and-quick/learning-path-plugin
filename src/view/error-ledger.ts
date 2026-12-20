@@ -252,7 +252,7 @@ export function createErrorLedger(
             document,
             "p",
             "lp-muted",
-            "No errors are logged on this node. Child sessions add them by root cause.",
+            "No errors recorded. Sessions may not report every difficulty.",
           ),
         );
       } else {

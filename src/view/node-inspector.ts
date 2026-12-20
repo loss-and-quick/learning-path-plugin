@@ -405,7 +405,15 @@ export function createNodeInspector(
       void options.updateNode({ progression: progressionSelect.value as ProgressionState });
     });
     progressionLabel.append(progressionSelect);
-    progression.append(progressionLabel);
+    progression.append(
+      progressionLabel,
+      element(
+        document,
+        "p",
+        "lp-muted",
+        "Progress is recorded by you or a linked session, not independently assessed.",
+      ),
+    );
 
     const errors = section("Error watchpoints");
     errors.append(errorContainer);

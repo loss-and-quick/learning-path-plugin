@@ -189,7 +189,7 @@ test("a node without errors still shows that inherited watchpoints exist", async
     ledger.render(path, node);
     await fixture.flush();
 
-    assert.match(fixture.root.textContent ?? "", /No errors are logged on this node/);
+    assert.match(fixture.root.textContent ?? "", /No errors recorded. Sessions may not report every difficulty/);
     assert.match(fixture.root.textContent ?? "", /Missing the base case behind the map/);
     assert.equal(fixture.root.querySelectorAll(".lp-inherited-watchpoints").length, 1);
     ledger.dispose();

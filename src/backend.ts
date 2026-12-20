@@ -369,6 +369,66 @@ export async function openWithApplicationChooser(file: string): Promise<void> {
   });
 }
 
+/** One live Architect run: the conversation identity tools attribute work to,
+ * and the token that alone may release it. The host gives managed-agent tools
+ * no conversation identity, so this lease is that identity. */
+interface ArchitectLease {
+  readonly token: number;
+  readonly conversationId: string;
+  readonly definitionId: string;
+  readonly requestId: string;
+  phase: "accepting" | "running";
+}
+
+/** Single-flight Architect run lease.
+ *
+ * Exactly one lease is live at a time. A send reserves it synchronously before
+ * attaching sources or handing the request to the host, and only the reserving
+ * call (by token) may promote or release it. A subscribing snapshot can release
+ * an accepted run, but never a lease that is still accepting: the first
+ * snapshot of a restored conversation describes the past, not this request.
+ */
+class ArchitectRunGate {
+  private lease: ArchitectLease | null = null;
+  private lastToken = 0;
+
+  /** The live lease, or null when no Architect run holds one. */
+  current(): ArchitectLease | null {
+    return this.lease;
+  }
+
+  /** Take the single run slot; null when another lease is already live. */
+  reserve(conversationId: string, definitionId: string, requestId: string): ArchitectLease | null {
+    if (this.lease !== null) return null;
+    this.lastToken += 1;
+    const lease: ArchitectLease = {
+      token: this.lastToken,
+      conversationId,
+      definitionId,
+      requestId,
+      phase: "accepting",
+    };
+    this.lease = lease;
+    return lease;
+  }
+
+  /** The host accepted the reserved request; snapshots may now release it. */
+  accept(lease: ArchitectLease): void {
+    if (this.lease?.token === lease.token) this.lease.phase = "running";
+  }
+
+  /** Release only the lease this token owns; stale or foreign tokens are no-ops. */
+  release(lease: ArchitectLease | null): void {
+    if (lease !== null && this.lease?.token === lease.token) this.lease = null;
+  }
+
+  /** The conversation a definition's tools may attribute work to. A merely
+   * created, selected or idle conversation is never returned. */
+  conversationFor(definitionId: string): string | null {
+    return this.lease?.definitionId === definitionId ? this.lease.conversationId : null;
+  }
+}
+
 /** Optional activation seams, so tests never spawn a real GUI process. */
 export interface BackendActivationOptions {
   /** Replace the OS file-manager opener behind workspace.openDirectory. */
@@ -397,9 +457,8 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
   // A settings model change saved while an Architect conversation was running;
   // applied once no Architect conversation is running.
   let pendingModel: ArchitectModelConfig | null = null;
-  let activeChatId: string | null = null;
-  let activeChatPathId: string | null = null;
-  let architectRunReservation: string | null = null;
+  // The single Architect run lease: the only source of tool conversation identity.
+  const runGate = new ArchitectRunGate();
   let disposed = false;
 
   const emit = <Topic extends keyof NotificationPayloads>(topic: Topic, data: NotificationPayloads[Topic]): void => {
@@ -434,7 +493,8 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
 
   const cancelRuns = (): void => {
     const ids = new Set(watchers.keys());
-    if (activeChatId) ids.add(activeChatId);
+    const lease = runGate.current();
+    if (lease !== null) ids.add(lease.conversationId);
     for (const id of ids) {
       try {
         ctx.agents.abort(id);
@@ -453,7 +513,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
 
   const registerChatArchitect = (model: ArchitectModelConfig): void => {
     unregisterChatArchitect ??= ctx.agents.register(buildArchitectDefinition(ctx, model, {
-      store, activeChatId: () => activeChatPathId,
+      store, activeChatId: () => runGate.conversationFor(CHAT_PATH_ARCHITECT_ID),
     }, true));
   };
 
@@ -464,7 +524,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     releaseChatArchitect();
     const registration = registerArchitect(ctx, model, {
       store,
-      activeChatId: () => activeChatId,
+      activeChatId: () => runGate.conversationFor(ARCHITECT_DEFINITION_ID),
       onPathSaved: (path, created) =>
         emit(EVENT_PATHS_CHANGED, { id: path.id, created, updatedAt: path.updatedAt }),
     });
@@ -484,7 +544,8 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
   // Architect conversation shares one model. Re-registering cancels active runs,
   // so a model switch is refused while any Architect conversation is running.
   const runningArchitectConversation = (): string | null => {
-    if (architectRunReservation !== null) return architectRunReservation;
+    const lease = runGate.current();
+    if (lease !== null) return lease.conversationId;
     try {
       return ctx.agents
         .list()
@@ -539,8 +600,11 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     if (watchers.has(id)) return;
     const onChange = (snapshot: PluginAgentSnapshot): void => {
       latestSnapshots.set(id, snapshot);
-      if (snapshot.status !== "running" && architectRunReservation === id) {
-        architectRunReservation = null;
+      // A terminal snapshot releases an accepted run, never an accepting one:
+      // the first snapshot of a restored conversation can be stale and idle.
+      const lease = runGate.current();
+      if (lease !== null && lease.conversationId === id && lease.phase === "running" && snapshot.status !== "running") {
+        runGate.release(lease);
       }
       // Transition updates are immediate; stream updates are sampled so the view
       // can fetch evolving reasoning/text without a request per token. The view
@@ -1470,7 +1534,6 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const model = await resolveModel(value.model);
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     ensureRegistered(model);
-    const running = runningArchitectConversation();
     debug("architect.create.model", { provider: model.provider, id: model.id });
     const chatHandoff = value.origin === "teaching-chat";
     if (chatHandoff) {
@@ -1479,10 +1542,6 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     }
     const conversation = ctx.agents.create(chatHandoff ? CHAT_PATH_ARCHITECT_ID : ARCHITECT_DEFINITION_ID);
     if (sourceIds.length > 0) store.attachConversationSources(conversation.id, sourceIds);
-    if (!running) {
-      if (chatHandoff) activeChatPathId = conversation.id;
-      else activeChatId = conversation.id;
-    }
     watch(conversation.id);
     if (requestId) {
       createRequests.set(requestId, conversation.id);
@@ -1538,28 +1597,41 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const requestId = readRequestId(value.requestId);
     const sourceIds = readSourceIds(value.sourceIds);
     const existing = ctx.agents.get(id);
+    // Subscribe first: the initial snapshot of a restored conversation is
+    // stale, and must arrive before this send can own a lease.
+    watch(id);
     const running = runningArchitectConversation();
+    const liveLease = runGate.current();
     if (running !== null && running !== id) {
       throw new Error(
         `Architect conversation "${running}" is still running. Wait for it to finish or stop it before sending to another conversation.`,
       );
     }
-    if (sourceIds.length > 0) store.attachConversationSources(id, sourceIds);
-    if (running === null) {
-      if (existing.definitionId === ARCHITECT_DEFINITION_ID) activeChatId = id;
-      else activeChatPathId = id;
-      architectRunReservation = id;
+    // A new send to the leased conversation must fail before it can attach
+    // sources. A matching request id is an accepted-request retry, which the
+    // host deliberately accepts without starting another run; an idle record
+    // is a finished run the learner may continue.
+    const retry = liveLease?.requestId === requestId || existing.acceptedInputs.includes(requestId);
+    if (running === id && existing.status === "running" && !retry) {
+      throw new Error("Conversation is busy.");
     }
-    watch(id);
+    // Reserve before attaching sources or calling the host. The reserving call
+    // alone owns the lease; a same-conversation busy send owns nothing and so
+    // can never clear the run it collided with.
+    const lease = running === null ? runGate.reserve(id, existing.definitionId, requestId) : null;
+    if (sourceIds.length > 0) store.attachConversationSources(id, sourceIds);
     debug("architect.send.request", { id, requestId, characters: text.length });
     let conversation: PluginAgentSnapshot;
     try {
       conversation = await ctx.agents.send(id, text, { requestId, purpose: "user" });
     } catch (error) {
-      if (architectRunReservation === id) architectRunReservation = null;
+      runGate.release(lease);
       throw error;
     }
-    if (architectRunReservation === id && conversation.status !== "running") architectRunReservation = null;
+    if (lease !== null) {
+      if (conversation.status === "running") runGate.accept(lease);
+      else runGate.release(lease);
+    }
     debug("architect.send.accepted", { id, status: conversation.status });
     emit(EVENT_ARCHITECT_CHANGED, {
       id: conversation.id,
@@ -1600,6 +1672,12 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     if (value.requestId !== undefined) readRequestId(value.requestId);
     ctx.agents.abort(id);
     const conversation = ctx.agents.get(id);
+    // An explicit stop is authoritative: release the live lease it belongs to
+    // even if the run was still accepting and its snapshots are ignored.
+    const lease = runGate.current();
+    if (lease !== null && lease.conversationId === id && conversation.status !== "running") {
+      runGate.release(lease);
+    }
     watch(id);
     emit(EVENT_ARCHITECT_CHANGED, {
       id,

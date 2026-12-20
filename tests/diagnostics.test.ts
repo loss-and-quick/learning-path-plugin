@@ -19,7 +19,7 @@ import { buildChildSessionBrief, collectErrorWatchpoints } from "../src/framewor
 import { openLearningPathStore } from "../src/store.ts";
 import { SOURCES_DIRECTORY } from "../src/store.ts";
 import { AT, anchor, makeNode, makePath } from "./fixtures.ts";
-import { createHost } from "./host.ts";
+import { createHost, startArchitectRun } from "./host.ts";
 import type { TestHost } from "./host.ts";
 
 interface ToolResult {
@@ -161,7 +161,7 @@ test("unresolved watchpoints propagate across interleaved and upstream nodes", (
 
 test("errors.update resolves, reopens and annotates one ledger entry", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await savePath(h, makePath());
 
   const resolved = await h.call<{ path: LearningPath; error: PathNode["errors"][number] }>(
@@ -239,7 +239,7 @@ test("errors.update resolves, reopens and annotates one ledger entry", async (t)
 
 test("advisory pivots accept into an adjacent node or dismiss without restructuring", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await savePath(h, makePath());
 
   const accepted = await h.call<{
@@ -465,6 +465,7 @@ test("path deletion removes only plugin records and orphaned uploads", async (t)
   };
   const h = host(t, { dataDirectory: directory, chats: [chat] });
   const architectChatId = await createConversation(h);
+  await startArchitectRun(h, architectChatId);
 
   const savedSource = await h.call<{
     reference: { sourceId: string; name: string; uploadedAt: string; byteSize?: number; sha256?: string };
@@ -522,6 +523,7 @@ test("path deletion retains explicit attachments in another Architect conversati
   const directory = temporaryDirectory(t);
   const h = host(t, { dataDirectory: directory });
   const owner = await createConversation(h);
+  await startArchitectRun(h, owner);
   const source = await h.call<{ reference: { sourceId: string; name: string; uploadedAt: string } }>("sources.save", {
     name: "retained-by-other-chat.md",
     markdown: "Retained content",
@@ -553,6 +555,7 @@ test("path deletion counts workspace filings as source references", async (t) =>
   const directory = temporaryDirectory(t);
   const h = host(t, { dataDirectory: directory });
   const architectChatId = await createConversation(h);
+  await startArchitectRun(h, architectChatId);
   const workspacePath = makePath();
   await savePath(h, workspacePath);
   const { reference, item } = await h.call<{

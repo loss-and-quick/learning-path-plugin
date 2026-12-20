@@ -91,6 +91,15 @@ export interface TestHost {
    * instead of spawning a GUI application). */
   readonly openedFiles: string[];
   readonly controller: AbortController;
+  /** Seams for races the backend must survive: hold a send between its
+   * reservation and the host's acceptance, publish an authoritative snapshot,
+   * or make the next send fail. */
+  readonly control: {
+    holdSends(): void;
+    releaseSends(): void;
+    failNextSend(message: string): void;
+    publishStatus(id: string, status: PluginAgentSnapshot["status"]): void;
+  };
   call<T = unknown>(name: string, input?: unknown): Promise<T>;
   tool(name: string): NonNullable<PluginAgentDefinition["tools"]>[number];
   runTool<T = unknown>(name: string, args: unknown): Promise<T>;
@@ -137,6 +146,9 @@ export function createHost(options: HostOptions = {}): TestHost {
   const openedDirectories: string[] = [];
   const openedFiles: string[] = [];
   let sequence = 0;
+  let sendHold: Promise<void> | null = null;
+  let releaseSendHold: (() => void) | null = null;
+  let nextSendError: string | null = null;
 
   const now = (): string => new Date().toISOString();
   const clone = (snapshot: PluginAgentSnapshot): PluginAgentSnapshot => structuredClone(snapshot);
@@ -190,6 +202,11 @@ export function createHost(options: HostOptions = {}): TestHost {
     send(id, text, inputOptions: PluginAgentInputOptions) {
       const record = requireRecord(id);
       if (record.acceptedInputs.includes(inputOptions.requestId)) return Promise.resolve(clone(record));
+      if (nextSendError !== null) {
+        const message = nextSendError;
+        nextSendError = null;
+        return Promise.reject(new Error(message));
+      }
       if (record.status === "running") return Promise.reject(new Error("Conversation is busy."));
       if (!text.trim()) return Promise.reject(new Error("Text must not be blank."));
       record.acceptedInputs.push(inputOptions.requestId);
@@ -197,7 +214,9 @@ export function createHost(options: HostOptions = {}): TestHost {
       record.status = "running";
       record.updatedAt = now();
       publish(record);
-      return Promise.resolve(clone(record));
+      // Acceptance is what the host returns, even if later snapshots disagree.
+      const accepted = clone(record);
+      return sendHold === null ? Promise.resolve(accepted) : sendHold.then(() => accepted);
     },
     answer() {
       return Promise.reject(new Error("Not used by the Learning Path backend tests."));
@@ -338,6 +357,27 @@ export function createHost(options: HostOptions = {}): TestHost {
     openedDirectories,
     openedFiles,
     controller,
+    control: {
+      holdSends() {
+        sendHold ??= new Promise<void>((resolve) => {
+          releaseSendHold = resolve;
+        });
+      },
+      releaseSends() {
+        releaseSendHold?.();
+        releaseSendHold = null;
+        sendHold = null;
+      },
+      failNextSend(message: string) {
+        nextSendError = message;
+      },
+      publishStatus(id: string, status: PluginAgentSnapshot["status"]) {
+        const record = requireRecord(id);
+        record.status = status;
+        record.updatedAt = now();
+        publish(record);
+      },
+    },
     async call<T>(name: string, input?: unknown): Promise<T> {
       const handler = handlers.get(name);
       if (!handler) throw new Error(`Unknown handler: ${name}`);
@@ -380,4 +420,15 @@ export function createHost(options: HostOptions = {}): TestHost {
       if (ownDirectory) fs.rmSync(dataDirectory, { recursive: true, force: true });
     },
   };
+}
+
+let runSequence = 0;
+/** Establish the single Architect run lease: the backend attributes tool work
+ * to a conversation only while a send it accepted is live. Creates `id` first
+ * when none is given. Returns the conversation id. */
+export async function startArchitectRun(h: TestHost, id?: string): Promise<string> {
+  const conversationId = id ?? (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
+  runSequence += 1;
+  await h.call("architect.send", { id: conversationId, text: "Design a path", requestId: `run-${runSequence}` });
+  return conversationId;
 }

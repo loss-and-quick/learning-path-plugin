@@ -19,7 +19,7 @@ import { ARCHITECT_FILE, SOURCES_DIRECTORY, openLearningPathStore } from "../src
 import { AT, makeItem, makePath, rawPath } from "./fixtures.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { PluginAgentTool } from "learnharness-plugin-api";
-import { createHost } from "./host.ts";
+import { createHost, startArchitectRun } from "./host.ts";
 import type { TestHost } from "./host.ts";
 
 interface ToolResult {
@@ -144,7 +144,7 @@ test("saving converted sources is bounded, hash-deduplicated and announced", asy
 
 test("Architect can read node-linked workspace sources whose UUIDs use uppercase", async (t) => {
   const h = host(t);
-  const chatId = await createConversation(h);
+  const chatId = await startArchitectRun(h);
   const saved = await saveSource(h, "case.md", "Case-insensitive workspace source");
   const path = { ...makePath(), architectChatId: chatId };
   await h.runTool("save_learning_path", path);
@@ -160,7 +160,7 @@ test("Architect can read node-linked workspace sources whose UUIDs use uppercase
 
 test("read_uploaded_source_chunk streams bounded windows and never the whole book", async (t) => {
   const h = host(t);
-  const chatId = await createConversation(h);
+  const chatId = await startArchitectRun(h);
   const markdown = Array.from({ length: 3000 }, (_, index) => `line ${index}`).join("\n");
   const saved = await saveSource(h, "long-book.md", markdown, chatId);
 
@@ -228,6 +228,7 @@ test("uploaded sources are scoped to their Architect draft/conversation and neve
   // Conversation A uploads a source directly into an active conversation.
   const chatA = await createConversation(h);
   const neuro = await saveSource(h, "psychopharmacology-toc.md", "# Psychopharmacology\n\nChapter 1", chatA);
+  await startArchitectRun(h, chatA);
   assert.deepEqual(
     neuro.conversationSources?.map((source) => source.sourceId),
     [neuro.reference.sourceId],
@@ -240,7 +241,9 @@ test("uploaded sources are scoped to their Architect draft/conversation and neve
 
   // Starting a fresh conversation B without attaching anything sees zero sources
   // and cannot read or discover Conversation A's uploads.
+  await h.call("architect.abort", { id: chatA });
   const chatB = await createConversation(h);
+  await startArchitectRun(h, chatB);
   const listedB = await h.runTool<ToolResult>("list_uploaded_sources", {});
   assert.deepEqual(listedB.details.sources, []);
   const crossRead = await h.runTool<ToolResult>("read_uploaded_source_chunk", {
@@ -253,12 +256,14 @@ test("uploaded sources are scoped to their Architect draft/conversation and neve
   // Uploading before conversation creation (draft flow) and passing sourceIds to
   // architect.create attaches only the draft's own files to Conversation C.
   const algebra = await saveSource(h, "algebra-syllabus.md", "# College Algebra\n\nModule 1");
+  await h.call("architect.abort", { id: chatB });
   const createdC = await h.call<{
     conversation: { id: string };
     sources: { sourceId: string; name: string }[];
   }>("architect.create", { sourceIds: [algebra.reference.sourceId] });
   const chatC = createdC.conversation.id;
   assert.deepEqual(createdC.sources.map((source) => source.sourceId), [algebra.reference.sourceId]);
+  await startArchitectRun(h, chatC);
 
   const listedC = await h.runTool<ToolResult>("list_uploaded_sources", {});
   assert.deepEqual(
@@ -301,7 +306,9 @@ test("uploaded sources are scoped to their Architect draft/conversation and neve
 
   // Backwards compatibility: a legacy path whose conversation has no explicit
   // conversationSources entry still exposes its spine sources when refining.
+  await h.call("architect.abort", { id: chatC });
   const chatLegacy = await createConversation(h);
+  await startArchitectRun(h, chatLegacy);
   const legacySource = await saveSource(h, "legacy-book.md", "# Legacy Book");
   const legacyRejected = await h.runTool<ToolResult>("save_learning_path", {
     ...rawPath(),
@@ -340,10 +347,12 @@ test("Architect source reads authorize before touching foreign source content an
   const h = host(t);
   const chatA = await createConversation(h);
   const foreign = await saveSource(h, "foreign.md", "FOREIGN SOURCE CONTENT", chatA);
+  await startArchitectRun(h, chatA);
   const saved = await h.runTool<ToolResult>("save_learning_path", { ...rawPath(), id: "owned-by-a" });
   assert.equal(saved.isError, undefined);
 
-  await createConversation(h);
+  await h.call("architect.abort", { id: chatA });
+  await startArchitectRun(h);
   const filename = path.join(h.dataDirectory, SOURCES_DIRECTORY, `${foreign.reference.sourceId}.md`);
   const originalRead = fs.readFileSync;
   let foreignRead = false;
@@ -370,7 +379,7 @@ test("Architect source reads authorize before touching foreign source content an
 
 test("Architect draft validation reports missing content after authorizing persisted attachment metadata", async (t) => {
   const h = host(t);
-  const chatId = await createConversation(h);
+  const chatId = await startArchitectRun(h);
   const saved = await saveSource(h, "missing-on-disk.md", "Stored metadata survives.", chatId);
   fs.unlinkSync(path.join(h.dataDirectory, SOURCES_DIRECTORY, `${saved.reference.sourceId}.md`));
 
@@ -386,7 +395,7 @@ test("Architect draft validation reports missing content after authorizing persi
 
 test("save_learning_path validates, links the conversation and preserves identity on update", async (t) => {
   const h = host(t);
-  const chatId = await createConversation(h);
+  const chatId = await startArchitectRun(h);
 
   const created = await h.runTool<ToolResult>("save_learning_path", rawPath());
   assert.equal(created.isError, undefined);
@@ -451,7 +460,7 @@ test("save_learning_path validates, links the conversation and preserves identit
 
 test("a minimal Architect draft becomes a complete validated path without mechanical fields", async (t) => {
   const h = host(t);
-  const chatId = await createConversation(h);
+  const chatId = await startArchitectRun(h);
   const definition = h.definitions.get(ARCHITECT_DEFINITION_ID)!;
   const schema = definition.tools?.find(tool => tool.name === "save_learning_path")?.parameters as {
     properties: Record<string, { type?: string; properties?: Record<string, unknown> }>;
@@ -557,7 +566,7 @@ test("weak-model argument shapes pass real tool validation after prepareArgument
 
 test("refinement reads ids back, preserves learner state and path preferences", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   const draft = {
     title: "Shaders", goal: "Compose shader effects", artifactDefault: "relational_map",
     sourceSpine: { mode: "canonical", references: [{ title: "The Book of Shaders", kind: "textbook" }] },
@@ -750,10 +759,11 @@ test("save_learning_path refuses to run without an active conversation", async (
 
 test("Architect saves cannot take over another conversation's path", async (t) => {
   const h = host(t);
-  const owner = await createConversation(h);
+  const owner = await startArchitectRun(h);
   const path = { ...rawPath(), id: "owned-by-first" };
   const saved = await h.runTool<ToolResult>("save_learning_path", path);
   assert.equal(saved.isError, undefined);
+  await h.call("architect.abort", { id: owner });
   const other = (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
   await h.call("architect.send", { id: other, text: "Continue other", requestId: "takeover-run" });
   const takeover = await h.runTool<ToolResult>("save_learning_path", {
@@ -790,6 +800,126 @@ test("Architect sends are single-flight across conversations and resume after co
   await h.call("architect.abort", { id: second });
   await h.call("architect.send", { id: first, text: "After second abort", requestId: "single-flight-5" });
   assert.equal(h.records.get(first)?.status, "running");
+});
+
+test("subscription snapshots release only an accepted run, never a lease that is still accepting", async (t) => {
+  const h = host(t);
+  const chatId = await createConversation(h);
+  const other = (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
+
+  h.control.holdSends();
+  const sending = h.call("architect.send", { id: chatId, text: "Design a path", requestId: "lease-accepting-1" });
+  // The first snapshot of a restored conversation describes the past, not this send.
+  h.control.publishStatus(chatId, "idle");
+  await assert.rejects(
+    h.call("architect.send", { id: other, text: "Other", requestId: "lease-accepting-2" }),
+    /is still running/,
+    "an idle snapshot does not clear the accepting lease",
+  );
+  h.control.releaseSends();
+  await sending;
+
+  // Accepted: the same kind of authoritative snapshot now releases the run.
+  // A completed run may settle idle, so idle is terminal once accepted.
+  h.control.publishStatus(chatId, "idle");
+  const next = await h.call<{ conversation: { status: string } }>("architect.send", {
+    id: other, text: "After completion", requestId: "lease-accepting-3",
+  });
+  assert.equal(next.conversation.status, "running");
+  await h.call("architect.abort", { id: other });
+});
+
+test("overlapping sends keep the first lease and its tool identity", async (t) => {
+  const h = host(t);
+  const first = await startArchitectRun(h);
+  const second = (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
+
+  await assert.rejects(
+    h.call("architect.send", { id: second, text: "Second run", requestId: "overlap-1" }),
+    /is still running.*before sending to another conversation/,
+  );
+  const saved = await h.runTool<ToolResult>("save_learning_path", rawPath());
+  assert.equal(saved.isError, undefined, saved.details?.error);
+  const stored = await h.call<{ path: { architectChatId: string } }>("paths.get", { id: "path-linear-algebra" });
+  assert.equal(stored.path.architectChatId, first, "tools still attribute to the first run");
+  assert.deepEqual(h.records.get(second)?.messages, [], "the rejected send never reached the host");
+  await h.call("architect.abort", { id: first });
+});
+
+test("a same-conversation busy send does not clear the live lease", async (t) => {
+  const h = host(t);
+  const chatId = await startArchitectRun(h);
+
+  await assert.rejects(
+    h.call("architect.send", { id: chatId, text: "Again", requestId: "same-chat-busy" }),
+    /busy/,
+  );
+  const saved = await h.runTool<ToolResult>("save_learning_path", rawPath());
+  assert.equal(saved.isError, undefined, saved.details?.error);
+  const stored = await h.call<{ path: { architectChatId: string } }>("paths.get", { id: "path-linear-algebra" });
+  assert.equal(stored.path.architectChatId, chatId);
+  await h.call("architect.abort", { id: chatId });
+});
+
+test("a rejected send releases its lease so the next send can run", async (t) => {
+  const h = host(t);
+  const chatId = await createConversation(h);
+  h.control.failNextSend("The host refused this message.");
+
+  await assert.rejects(
+    h.call("architect.send", { id: chatId, text: "Refused", requestId: "release-1" }),
+    /refused/,
+  );
+  const next = await h.call<{ conversation: { status: string } }>("architect.send", {
+    id: chatId, text: "Accepted", requestId: "release-2",
+  });
+  assert.equal(next.conversation.status, "running");
+  await h.call("architect.abort", { id: chatId });
+});
+
+test("retrying an accepted request id keeps the lease without resubmitting", async (t) => {
+  const h = host(t);
+  const chatId = await createConversation(h);
+  await h.call("architect.send", { id: chatId, text: "Design a path", requestId: "retry-1" });
+
+  const retried = await h.call<{ conversation: { messages: unknown[]; status: string } }>("architect.send", {
+    id: chatId, text: "Design a path", requestId: "retry-1",
+  });
+  assert.equal(retried.conversation.messages.length, 1, "the accepted request is not submitted twice");
+  assert.equal(retried.conversation.status, "running");
+  const saved = await h.runTool<ToolResult>("save_learning_path", rawPath());
+  assert.equal(saved.isError, undefined, saved.details?.error);
+  await h.call("architect.abort", { id: chatId });
+});
+
+test("aborting a send that is still accepting releases the lease", async (t) => {
+  const h = host(t);
+  const chatId = await createConversation(h);
+  const other = (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
+
+  h.control.holdSends();
+  const sending = h.call("architect.send", { id: chatId, text: "Design a path", requestId: "abort-accepting-1" });
+  await h.call("architect.abort", { id: chatId });
+  h.control.releaseSends();
+  await sending;
+
+  const next = await h.call<{ conversation: { status: string } }>("architect.send", {
+    id: other, text: "After the stop", requestId: "abort-accepting-2",
+  });
+  assert.equal(next.conversation.status, "running");
+  await h.call("architect.abort", { id: other });
+});
+
+test("abort releases the lease and tools lose their conversation identity", async (t) => {
+  const h = host(t);
+  const chatId = await startArchitectRun(h);
+  await h.call("architect.abort", { id: chatId });
+
+  const refused = await h.runTool<ToolResult>("save_learning_path", rawPath());
+  assert.equal(refused.isError, true);
+  assert.match(refused.details.error, /No active Architect conversation/);
+  const listed = await h.runTool<ToolResult>("list_uploaded_sources", {});
+  assert.deepEqual(listed.details.sources, [], "no lease lists nothing");
 });
 
 test("request IDs make create and send retries safe and abort is idempotent", async (t) => {
@@ -872,7 +1002,7 @@ test("activation abort cancels Architect runs and fences later writes", async (t
 
 test("paths.list summarizes stored paths without loading tool state", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await h.runTool("save_learning_path", { ...makePath(), architectChatId: null });
   const result = await h.call<{ paths: any[] }>("paths.list");
   assert.deepEqual(result.paths, [
@@ -897,7 +1027,7 @@ test("paths.list summarizes stored paths without loading tool state", async (t) 
 
 test("paths.updateNode records progression and per-node artifacts without rewriting identity", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await h.runTool("save_learning_path", rawPath());
 
   const progressed = await h.call<{ path: any }>("paths.updateNode", {
@@ -957,7 +1087,7 @@ test("paths.updateNode records progression and per-node artifacts without rewrit
 
 test("paths.updateMeta stores learner grouping tags without touching the curriculum", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await h.runTool("save_learning_path", rawPath());
 
   const tagged = await h.call<{ path: any }>("paths.updateMeta", {
@@ -1007,7 +1137,7 @@ test("paths.updateMeta stores learner grouping tags without touching the curricu
 
 test("paths.updateMeta files a path into one folder hierarchy and clears it on empty", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await h.runTool("save_learning_path", rawPath());
 
   const filed = await h.call<{ path: any }>("paths.updateMeta", {
@@ -1072,7 +1202,7 @@ test("paths.updateMeta files a path into one folder hierarchy and clears it on e
 
 test("paths.export renders validated JSON and Markdown with download metadata", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await h.runTool("save_learning_path", rawPath());
 
   const json = await h.call<{
@@ -1116,7 +1246,7 @@ test("paths.export renders validated JSON and Markdown with download metadata", 
 
 test("paths.export is fenced once activation aborts", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   await h.runTool("save_learning_path", rawPath());
   h.controller.abort();
   await assert.rejects(
@@ -1128,7 +1258,7 @@ test("paths.export is fenced once activation aborts", async (t) => {
 
 test("get_learning_path lists node-linked workspace items by title, read through the chunk tool", async (t) => {
   const h = host(t);
-  await createConversation(h);
+  await startArchitectRun(h);
   const savedPath = await h.runTool<ToolResult>("save_learning_path", rawPath());
   assert.equal(savedPath.isError, undefined, savedPath.details?.error);
   const pathId = savedPath.details.pathId;

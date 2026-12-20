@@ -1466,12 +1466,12 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       }
     }
     debug("architect.create.request", { requestId });
-    if (runningArchitectConversation()) {
-      throw new Error("An Architect conversation is still running. Stop it or wait before starting another one.");
-    }
     const model = await resolveModel(value.model);
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     ensureRegistered(model);
+    if (runningArchitectConversation()) {
+      throw new Error("An Architect conversation is still running. Stop it or wait before starting another one.");
+    }
     debug("architect.create.model", { provider: model.provider, id: model.id });
     const chatHandoff = value.origin === "teaching-chat";
     if (chatHandoff) {

@@ -32,7 +32,7 @@ import {
   formatSourceAnchor,
   recommendedArtifactsFor,
 } from "../domain.ts";
-import { EVENT_ARCHITECT_CHANGED, EVENT_PATHS_CHANGED, EVENT_WORKSPACE_CHANGED } from "../topics.ts";
+import { EVENT_ARCHITECT_CHANGED, EVENT_PATHS_CHANGED, EVENT_SETTINGS_CHANGED, EVENT_WORKSPACE_CHANGED } from "../topics.ts";
 import { createArchitectPane } from "./architect-pane.ts";
 import { createPathsOverview } from "./paths-overview.ts";
 import { createNodeInspector } from "./node-inspector.ts";
@@ -42,7 +42,7 @@ import { pivotDiscussionPrompt } from "./pivot-banner.ts";
 import type { PivotDecision } from "./pivot-banner.ts";
 import { openLinkExistingSessionDialog } from "./session-dialogs.ts";
 import { createWorkspacePane } from "./workspace-pane.ts";
-import type { AddNoteInput, AddSourceInput } from "./workspace-pane.ts";
+import type { AddNoteInput, AddSourceInput, AddSourceResult } from "./workspace-pane.ts";
 import type { WorkspaceItemLink } from "../domain.ts";
 import {
   NODE_TYPE_COLORS,
@@ -361,7 +361,9 @@ export function mountPathHub(
     },
   });
 
+  let companionAttachmentImportEnabled = false;
   const workspacePane = createWorkspacePane(ctx, workspaceBody, signal, {
+    companionAttachmentImportEnabled: false,
     saveNote(input) {
       return saveWorkspaceNote(input);
     },
@@ -994,8 +996,13 @@ export function mountPathHub(
       selectedNodeId = target.nodeId;
     }
     try {
-      const listed = await ctx.call<PathsListResult>("paths.list");
+      const [listed, settingsResult] = await Promise.all([
+        ctx.call<PathsListResult>("paths.list"),
+        ctx.call<{ settings: { companionAttachmentImportEnabled?: boolean } }>("settings.get"),
+      ]);
       if (!live(token)) return;
+      companionAttachmentImportEnabled = settingsResult.settings.companionAttachmentImportEnabled === true;
+      workspacePane.setCompanionAttachmentImportEnabled(companionAttachmentImportEnabled);
       summaries = [...(listed.paths ?? [])];
       if (createdPathId) {
         const created = summaries.find((entry) => entry.id === createdPathId);
@@ -1256,21 +1263,25 @@ export function mountPathHub(
 
   /** A dropped (or Architect-uploaded) document: one learner write stores it
    * in the global source library and files the node-linked manifest entry. */
-  async function saveWorkspaceSource(input: AddSourceInput): Promise<void> {
-    if (disposed || signal.aborted || !path) return;
+  async function saveWorkspaceSource(input: AddSourceInput): Promise<AddSourceResult> {
+    if (disposed || signal.aborted || !path) return {};
     try {
-      await ctx.call("workspace.saveSource", {
+      const result = await ctx.call<{ alreadyFiled?: boolean; linkAdded?: boolean }>("workspace.saveSource", {
         pathId: path.id,
         name: input.name,
+        ...(input.title === undefined ? {} : { title: input.title }),
         markdown: input.markdown,
+        ...(input.caption === undefined ? {} : { caption: input.caption }),
         links: [...input.links],
       });
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted) return {};
       showError(null);
       await refreshAll();
+      return { alreadyFiled: Boolean(result.alreadyFiled), linkAdded: Boolean(result.linkAdded) };
     } catch (problem) {
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted) throw problem;
       showError(`Could not file the document: ${problem instanceof Error ? problem.message : String(problem)}`);
+      throw problem;
     }
   }
 
@@ -1557,7 +1568,7 @@ export function mountPathHub(
       void refreshAll();
       return;
     }
-    if (event.topic === EVENT_WORKSPACE_CHANGED) {
+    if (event.topic === EVENT_WORKSPACE_CHANGED || event.topic === EVENT_SETTINGS_CHANGED) {
       void refreshAll();
       return;
     }

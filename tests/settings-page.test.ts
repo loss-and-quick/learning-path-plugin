@@ -307,6 +307,22 @@ test("settings page exports a path as JSON and Markdown", async () => {
   }
 });
 
+test("companion package import toggle defaults off and reloads", async () => {
+  const fixture = createViewFixture();
+  try {
+    mountSettingsPage(fixture.context, fixture.root, fixture.context.signal);
+    await fixture.flush();
+    const toggle = () => artifactRow(liveRows(fixture, "companion-attachment-import-enabled"), "companion-attachment-import-enabled");
+    assert.equal(toggle().value, false);
+    await toggle().onChange(true);
+    await fixture.flush();
+    assert.equal(fixture.settings.companionAttachmentImportEnabled, true);
+    assert.equal(toggle().value, true);
+  } finally {
+    fixture.restore();
+  }
+});
+
 test("graph toggle is disabled while its save is in flight", async () => {
   const fixture = createViewFixture();
   try {

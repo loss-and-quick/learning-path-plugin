@@ -1089,6 +1089,10 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const title = value.title === undefined
       ? name.slice(0, MAX_WORKSPACE_ITEM_TITLE_LENGTH)
       : readText(value.title, "title", { max: MAX_WORKSPACE_ITEM_TITLE_LENGTH, trim: true });
+    const caption =
+      value.caption === undefined
+        ? undefined
+        : readText(value.caption, "caption", { max: 2000, trim: true });
     if (value.links !== undefined && !Array.isArray(value.links)) {
       throw new Error("links must be an array.");
     }
@@ -1098,7 +1102,18 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       (item) => item.kind === "source" && item.sourceId === saved.reference.sourceId,
     );
     if (existing) {
-      return { item: existing, reference: saved.reference, deduplicated: true, alreadyFiled: true };
+      const requestedLinks = value.links ?? [];
+      const missingLinks = requestedLinks.filter(
+        (link) => !existing.links.some((current) => current.to === link.to && current.rel === link.rel),
+      );
+      if (missingLinks.length > 0) {
+        const item = store.updateWorkspaceItemMeta(pathId, existing.id, {
+          links: [...existing.links, ...missingLinks],
+        });
+        emit(EVENT_WORKSPACE_CHANGED, { pathId, itemId: item.id });
+        return { item, reference: saved.reference, deduplicated: true, alreadyFiled: true, linkAdded: true };
+      }
+      return { item: existing, reference: saved.reference, deduplicated: true, alreadyFiled: true, linkAdded: false };
     }
     let item: WorkspaceItem;
     try {
@@ -1107,6 +1122,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
         title,
         sourceId: saved.reference.sourceId,
         addedBy: "learner",
+        ...(caption === undefined ? {} : { caption }),
         links: value.links ?? [],
       });
     } catch (error) {

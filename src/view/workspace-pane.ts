@@ -57,13 +57,16 @@ import type {
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import type {
+  CompanionAttachmentPackage,
+  CompanionAttachmentPackageEntry,
   LearningPath,
   PathNode,
   WorkspaceItem,
   WorkspaceItemLink,
   WorkspaceManifest,
 } from "../domain.ts";
-import { WORKSPACE_ITEM_KINDS } from "../domain.ts";
+import { MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES, parseCompanionAttachmentPackage, WORKSPACE_ITEM_KINDS } from "../domain.ts";
+import { findNode } from "../session-links.ts";
 
 export interface AddNoteInput {
   readonly title: string;
@@ -72,13 +75,20 @@ export interface AddNoteInput {
   readonly links: readonly WorkspaceItemLink[];
 }
 
+export interface AddSourceResult {
+  readonly alreadyFiled?: boolean;
+  readonly linkAdded?: boolean;
+}
+
 export interface AddSourceInput {
   /** The converted document's name and Markdown (already through the global
    * conversion pipeline; the backend stores it once, hash-deduplicated). */
   readonly name: string;
+  readonly title?: string;
   readonly markdown: string;
   /** Node links filed with the document (rel `grounds`). */
   readonly links: readonly WorkspaceItemLink[];
+  readonly caption?: string;
 }
 
 /** Documents file as `grounds`: source material a node's understanding stands
@@ -101,7 +111,7 @@ export interface WorkspacePaneOptions {
   saveNote(input: AddNoteInput): void | Promise<void>;
   /** Store a converted document in the global source library and file it as a
    * node-linked source item (workspace.saveSource: one learner write). */
-  saveSource(input: AddSourceInput): void | Promise<void>;
+  saveSource(input: AddSourceInput): AddSourceResult | void | Promise<AddSourceResult | void>;
   /** Replace one item's whole links array (learner filing). */
   setItemLinks(itemId: string, links: readonly WorkspaceItemLink[]): void | Promise<void>;
   /** Delete one workspace item and its content file. */
@@ -116,10 +126,12 @@ export interface WorkspacePaneOptions {
    * (workspace.openItem): the OS resolves the application — prompting the
    * learner to pick one wherever no default is registered. */
   openItem(itemId: string): void | Promise<void>;
+  readonly companionAttachmentImportEnabled?: boolean;
 }
 
 export interface WorkspacePane {
   render(path: LearningPath | null, node: PathNode | null, workspace: WorkspaceManifest | null): void;
+  setCompanionAttachmentImportEnabled(enabled: boolean): void;
   dispose(): void;
 }
 
@@ -224,6 +236,7 @@ export function createWorkspacePane(
 ): WorkspacePane {
   const document = container.ownerDocument;
   let disposed = false;
+  let companionAttachmentImportEnabled = options.companionAttachmentImportEnabled === true;
   let handles: PluginWidgetHandle<unknown>[] = [];
   /** Dialog handles live outside `container`, so they are tracked separately. */
   let dialogHandles: PluginWidgetHandle<unknown>[] = [];
@@ -625,6 +638,98 @@ export function createWorkspacePane(
    * accepts a drop; a file dragged over the roadmap or the pane's list is not
    * intercepted. The same strip carries the native "select from computer"
    * picker, so dragging and picking are one filing affordance. */
+  function packageCaption(entry: CompanionAttachmentPackageEntry): string | undefined {
+    const parts = [
+      entry.source?.url,
+      entry.attribution?.credit,
+      entry.attribution?.license,
+    ].filter((part): part is string => Boolean(part));
+    return parts.length === 0 ? undefined : `Source: ${parts.join(" · ")}`;
+  }
+
+  function openAttachmentPackagePreview(pkg: CompanionAttachmentPackage): void {
+    const targetNode = lastPath && pkg.target.pathId === lastPath.id ? findNode(lastPath, pkg.target.nodeId) : null;
+    let dialog: PluginWidgetHandle<never> | null = null;
+    const close = (): void => { const current = dialog; dialog = null; current?.dispose(); };
+    dialog = ctx.ui.openDialog({
+      title: `Import package — ${pkg.producer.label}`,
+      content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
+        const root = element(content.ownerDocument, "div", "lp-workspace-attachment-dialog");
+        root.append(element(content.ownerDocument, "p", "lp-muted", `${pkg.producer.label} · not verified`));
+        const problem = element(content.ownerDocument, "p", "lp-dialog-error");
+        problem.setAttribute("role", "alert");
+        const pathMismatch = !lastPath || pkg.target.pathId !== lastPath.id;
+        if (pathMismatch) problem.textContent = "Switch to the package's target path before importing.";
+        else if (!targetNode) problem.textContent = "The package target node was deleted; choose another destination or cancel.";
+        const destination = element(content.ownerDocument, "p", "lp-muted", `Destination: ${lastPath?.title ?? pkg.target.pathId} · ${targetNode?.title ?? pkg.target.nodeId}`);
+        root.append(destination);
+        nativeButton(root, "Select all", () => rows.forEach((row) => { row.input.checked = !row.duplicate; }), { size: "xs" });
+        nativeButton(root, "Select none", () => rows.forEach((row) => { row.input.checked = false; }), { size: "xs" });
+        const rows: { input: HTMLInputElement; duplicate: boolean }[] = [];
+        const seenMarkdown = new Set<string>();
+        for (const entry of pkg.entries) {
+          const duplicate = seenMarkdown.has(entry.markdown);
+          seenMarkdown.add(entry.markdown);
+          const label = element(content.ownerDocument, "label", "lp-workspace-attachment-row");
+          const input = element(content.ownerDocument, "input") as HTMLInputElement;
+          input.type = "checkbox";
+          input.checked = !duplicate;
+          input.disabled = duplicate;
+          const excerpt = entry.markdown.slice(0, 200);
+          label.append(input, element(content.ownerDocument, "span", undefined, `${entry.title} (${new TextEncoder().encode(entry.markdown).byteLength} bytes)${duplicate ? " — duplicate, skipped" : ""}`), element(content.ownerDocument, "small", "lp-muted", `${entry.source?.url ?? ""} ${entry.attribution?.credit ?? ""} ${excerpt}`));
+          root.append(label);
+          rows.push({ input, duplicate });
+        }
+        const warning = element(content.ownerDocument, "p", "lp-dialog-error");
+        const actions = element(content.ownerDocument, "span", "lp-button-host");
+        root.append(warning, problem, actions);
+        nativeButton(actions, "Cancel", close, { variant: "ghost", size: "sm" });
+        content.append(root);
+        const confirm = ctx.ui.mountButton(actions, {
+          label: `Attach ${rows.filter((row) => row.input.checked).length} items`, variant: "default", size: "sm",
+          disabled: pathMismatch || !targetNode,
+          onClick: async () => {
+            const selected = pkg.entries.filter((_entry, index) => rows[index]!.input.checked);
+            if (selected.length === 0) { warning.textContent = "Select at least one entry."; return; }
+            if ((lastWorkspace?.items.length ?? 0) + selected.length > 300) { warning.textContent = "This workspace can contain at most 300 items."; return; }
+            confirm.update({ disabled: true, label: "Attaching…" });
+            let attached = 0; let already = 0; let linked = 0; const failed: string[] = [];
+            for (const entry of selected) {
+              try {
+                const result = await options.saveSource({ name: entry.title, title: entry.title, markdown: entry.markdown, caption: packageCaption(entry), links: [{ to: pkg.target.nodeId, rel: DOCUMENT_LINK_REL }] });
+                if (result?.alreadyFiled) { already += 1; if (result.linkAdded) linked += 1; } else attached += 1;
+              } catch (error) { failed.push(`${entry.title}: ${describeError(error)}`); }
+            }
+            if (failed.length > 0) warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}; failed ${failed.length}: ${failed.join("; ")}`;
+            else warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}.`;
+            confirm.update({ disabled: false, label: "Done" });
+          },
+        }, { signal: contentSignal });
+        dialogHandles.push(confirm);
+        rows.forEach((row) => row.input.addEventListener("change", () => confirm.update({ label: `Attach ${rows.filter((candidate) => candidate.input.checked).length} items` }), { signal: contentSignal }));
+        return () => { confirm.dispose(); dialogHandles = dialogHandles.filter((handle) => handle !== confirm); root.remove(); };
+      },
+    }, { signal }) as PluginWidgetHandle<never>;
+    dialogHandles.push(dialog);
+  }
+
+  function importAttachmentPackage(file: File): void {
+    void (async () => {
+      if (file.size > MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES) { showPackageError(`Package must be at most ${MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES} bytes.`); return; }
+      try {
+        const text = await file.text();
+        const pkg = parseCompanionAttachmentPackage(JSON.parse(text), file.size);
+        openAttachmentPackagePreview(pkg);
+      } catch (error) { showPackageError(`Could not import package: ${describeError(error)}`); }
+    })();
+  }
+
+  function showPackageError(message: string): void {
+    const error = element(document, "p", "lp-dialog-error", message);
+    error.setAttribute("role", "alert");
+    container.querySelector(".lp-workspace-dropzone")?.append(error);
+  }
+
   function dropzone(): HTMLElement {
     const zone = element(document, "div", "lp-workspace-dropzone");
     const icon = element(document, "span", "lp-workspace-dropzone-icon");
@@ -666,6 +771,20 @@ export function createWorkspacePane(
       },
       { signal },
     );
+    if (companionAttachmentImportEnabled) {
+      const packageInput = element(document, "input", "lp-file-input");
+      packageInput.type = "file";
+      packageInput.accept = ".json,application/json";
+      packageInput.hidden = true;
+      packageInput.setAttribute("aria-label", "Select a companion attachment package");
+      zone.append(packageInput);
+      nativeButton(pickerHost, "Import package…", () => packageInput.click(), { variant: "outline", size: "sm" });
+      packageInput.addEventListener("change", () => {
+        const file = packageInput.files?.[0];
+        if (file) importAttachmentPackage(file);
+        packageInput.value = "";
+      }, { signal });
+    }
 
     zone.addEventListener(
       "dragover",
@@ -938,6 +1057,9 @@ export function createWorkspacePane(
     render(path, node, workspace) {
       if (disposed || signal.aborted) return;
       renderState(path, node, workspace);
+    },
+    setCompanionAttachmentImportEnabled(enabled) {
+      companionAttachmentImportEnabled = enabled;
     },
     dispose() {
       if (disposed) return;

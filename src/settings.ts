@@ -164,6 +164,15 @@ export function mountSettingsPage(
   const mapHost = element(document, "div", "lp-settings-rows");
   mapSection.append(mapHost);
 
+  const companionSection = section(
+    document,
+    root,
+    "Import companion attachment packages (experimental)",
+    "Off by default. Let a learner review and attach a producer-created JSON package to the selected node.",
+  );
+  const companionHost = element(document, "div", "lp-settings-rows");
+  companionSection.append(companionHost);
+
   const chatSection = section(
     document,
     root,
@@ -198,6 +207,7 @@ export function mountSettingsPage(
   let artifactRows: PluginWidgetHandle<PluginSettingsSchema> | null = null;
   let graphRows: PluginWidgetHandle<PluginSettingsSchema> | null = null;
   let chatRows: PluginWidgetHandle<PluginSettingsSchema> | null = null;
+  let companionRows: PluginWidgetHandle<PluginSettingsSchema> | null = null;
   let mapRows: PluginWidgetHandle<PluginSettingsSchema> | null = null;
   let experimentalSettingsSaving = false;
   let architectHandles: PluginWidgetHandle<unknown>[] = [];
@@ -313,14 +323,29 @@ export function mountSettingsPage(
     else chatRows = ctx.ui.mountSettingsRows(chatHost, { rows }, { signal });
   }
 
+  function renderCompanionRows(): void {
+    const rows: PluginSettingsRow[] = [{
+      key: "companion-attachment-import-enabled",
+      type: "toggle",
+      label: "Enable companion package import",
+      description: "Show the Workspace import control for learner-confirmed attachment packages.",
+      value: settings.companionAttachmentImportEnabled === true,
+      disabled: experimentalSettingsSaving,
+      onChange: (value: boolean) => saveExperimentalSetting("companionAttachmentImportEnabled", value),
+    }];
+    if (companionRows) companionRows.update({ rows });
+    else companionRows = ctx.ui.mountSettingsRows(companionHost, { rows }, { signal });
+  }
+
   function renderExperimentalRows(): void {
     renderGraphRows();
     renderMapRows();
     renderChatRows();
+    renderCompanionRows();
   }
 
   async function saveExperimentalSetting(
-    key: "graphContextEnabled" | "mapRevisitEnabled" | "chatToPathEnabled",
+    key: "graphContextEnabled" | "mapRevisitEnabled" | "chatToPathEnabled" | "companionAttachmentImportEnabled",
     value: boolean,
   ): Promise<void> {
     if (experimentalSettingsSaving) return;

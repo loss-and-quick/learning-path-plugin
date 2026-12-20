@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ARTIFACT_CATALOG,
+  parseCompanionAttachmentPackage,
   ARTIFACT_TYPES,
   ERROR_CATEGORIES,
   MAX_WORKSPACE_ITEMS,
@@ -298,6 +299,25 @@ test("formats a source anchor for prompts without inventing missing parts", () =
   );
   assert.equal(formatSourceAnchor({ reference: "OSTEP" }), "OSTEP");
   assert.equal(formatSourceAnchor({ reference: "OSTEP", section: "3.1" }), "OSTEP — section 3.1");
+});
+
+test("companion attachment packages validate bounded learner imports", () => {
+  const valid = parseCompanionAttachmentPackage({
+    format: "learning-path.attachments",
+    version: 1,
+    producer: { id: "companion", label: "Companion" },
+    target: { pathId: "path", nodeId: "node" },
+    entries: [{ id: "entry", title: "Title", markdown: "# body", source: { url: "https://example.test" } }],
+    ignored: true,
+  });
+  assert.equal(valid.entries[0]?.title, "Title");
+  assert.throws(() => parseCompanionAttachmentPackage({ ...valid, version: 2 }), /newer package versions/);
+  assert.throws(() => parseCompanionAttachmentPackage({ ...valid, format: "other" }), /format/);
+  assert.throws(() => parseCompanionAttachmentPackage({ ...valid, target: { pathId: "path" } }), /nodeId/);
+  assert.throws(() => parseCompanionAttachmentPackage({ ...valid, entries: [{ ...valid.entries[0]!, title: "   " }] }), /title/);
+  assert.throws(() => parseCompanionAttachmentPackage({ ...valid, entries: [{ ...valid.entries[0]!, markdown: "   " }] }), /markdown/);
+  assert.throws(() => parseCompanionAttachmentPackage({ ...valid, entries: [{ ...valid.entries[0]!, source: { url: "javascript:alert(1)" } }] }), /http or https/);
+  assert.throws(() => parseCompanionAttachmentPackage({ ...valid, entries: [valid.entries[0], valid.entries[0]] }), /duplicate/);
 });
 
 test("plugin settings validate artifact defaults per node type", () => {

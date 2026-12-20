@@ -69,6 +69,28 @@ const integration = createFileStoreIntegration({
 - **Traversal-safe.** Ids are pattern-checked before path joins and
   symlinked store files are refused, mirroring the store's own posture.
 
+## Learner-confirmed attachment package (producer contract)
+
+Companions may offer a JSON file for the learner to import from the Workspace filing strip when the learner enables that setting. The plugin validates the file and shows a preview before writing anything. Version 1 has this shape:
+
+```json
+{
+  "format": "learning-path.attachments",
+  "version": 1,
+  "producer": { "id": "companion-id", "label": "Companion label" },
+  "target": { "pathId": "path-id", "nodeId": "node-id" },
+  "entries": [{
+    "id": "entry-id",
+    "title": "Reading note",
+    "markdown": "# Markdown",
+    "source": { "url": "https://example.test/source" },
+    "attribution": { "credit": "Author", "license": "CC BY 4.0" }
+  }]
+}
+```
+
+`entries` contains 1–20 learner-selectable Markdown items. `source` and `attribution` fields are optional; unknown fields are ignored. The producer is untrusted display metadata. The target must match the currently open path and an existing node. The learner can cancel or select individual entries; the import creates ordinary `source` workspace items and adds a `grounds` link to the selected node.
+
 ## Versioning
 
 - `INTEGRATION_API_VERSION` bumps are breaking; new capabilities may be

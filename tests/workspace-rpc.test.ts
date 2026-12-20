@@ -448,6 +448,25 @@ test("workspace.saveSource stores the document once and files it as a node-linke
   }
 });
 
+test("workspace.saveSource persists captions and adds a missing deduplicated link", async () => {
+  const { host, directory } = hostWithPath();
+  try {
+    const first = await host.call<{ item: { id: string; caption?: string } }>("workspace.saveSource", {
+      pathId: "path-linear-algebra", name: "reading.md", title: "Reading", markdown: "body",
+      caption: "Source: https://example.test · Author · CC BY", links: [],
+    });
+    assert.equal(first.item.caption, "Source: https://example.test · Author · CC BY");
+    const second = await host.call<{ item: { links: { to: string }[] }; alreadyFiled: boolean; linkAdded?: boolean }>("workspace.saveSource", {
+      pathId: "path-linear-algebra", name: "reading.md", markdown: "body", links: [{ to: "n-skill", rel: "grounds" }],
+    });
+    assert.equal(second.alreadyFiled, true);
+    assert.equal(second.linkAdded, true);
+    assert.deepEqual(second.item.links, [{ to: "n-skill", rel: "grounds" }]);
+  } finally {
+    close(host, directory);
+  }
+});
+
 test("workspace.saveSource deduplicates: a re-filed document returns the existing item", async () => {
   const { host, directory } = hostWithPath();
   try {

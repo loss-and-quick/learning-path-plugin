@@ -299,6 +299,8 @@ export interface PluginSettings {
   readonly mapRevisitEnabled?: boolean;
   /** Experimental Teaching-chat handoff into a new unsent Architect draft; absent is off. */
   readonly chatToPathEnabled?: boolean;
+  /** Learner-confirmed companion attachment package import; absent is off. */
+  readonly companionAttachmentImportEnabled?: boolean;
 }
 
 export interface ValidationIssue {
@@ -797,12 +799,16 @@ function readPluginSettingsValue(value: unknown): PluginSettings {
   const chatToPathEnabled = record.chatToPathEnabled === undefined
     ? undefined
     : readBoolean(record.chatToPathEnabled, `${path}.chatToPathEnabled`);
+  const companionAttachmentImportEnabled = record.companionAttachmentImportEnabled === undefined
+    ? undefined
+    : readBoolean(record.companionAttachmentImportEnabled, `${path}.companionAttachmentImportEnabled`);
   return {
     artifactDefaults,
     ...(architect === undefined ? {} : { architect }),
     ...(graphContextEnabled === undefined ? {} : { graphContextEnabled }),
     ...(mapRevisitEnabled === undefined ? {} : { mapRevisitEnabled }),
     ...(chatToPathEnabled === undefined ? {} : { chatToPathEnabled }),
+    ...(companionAttachmentImportEnabled === undefined ? {} : { companionAttachmentImportEnabled }),
   };
 }
 
@@ -852,6 +858,104 @@ export function parsePluginSettings(value: unknown): PluginSettings {
   return readPluginSettingsValue(value);
 }
 
+export interface CompanionAttachmentPackageEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly markdown: string;
+  readonly source?: {
+    readonly url?: string;
+    readonly revisionUrl?: string;
+    readonly retrievedAt?: string;
+  };
+  readonly attribution?: {
+    readonly credit?: string;
+    readonly license?: string;
+  };
+}
+
+export interface CompanionAttachmentPackage {
+  readonly format: "learning-path.attachments";
+  readonly version: 1;
+  readonly producer: { readonly id: string; readonly label: string };
+  readonly target: { readonly pathId: string; readonly nodeId: string };
+  readonly entries: readonly CompanionAttachmentPackageEntry[];
+}
+
+function readHttpUrl(value: unknown, path: string): string {
+  const url = readString(value, path, { max: 2000 });
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    fail(path, "must be an http or https URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") fail(path, "must be an http or https URL");
+  return url;
+}
+
+export function parseCompanionAttachmentPackage(
+  value: unknown,
+  packageBytes = new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value ?? null)).byteLength,
+): CompanionAttachmentPackage {
+  if (packageBytes > MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES) {
+    fail("package", `must be at most ${MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES} bytes`);
+  }
+  const record = readObject(value, "package");
+  if (record.format !== "learning-path.attachments") fail("package.format", 'must be "learning-path.attachments"');
+  if (record.version !== 1) {
+    if (typeof record.version === "number" && Number.isInteger(record.version) && record.version > 1) {
+      fail("package.version", "newer package versions are not supported");
+    }
+    fail("package.version", "must be integer 1");
+  }
+  const producer = readObject(record.producer, "package.producer");
+  const target = readObject(record.target, "package.target");
+  const entries = readArray(record.entries, "package.entries");
+  if (entries.length < 1 || entries.length > 20) fail("package.entries", "must contain 1 to 20 entries");
+  const parsedProducer = {
+    id: readId(producer.id, "package.producer.id"),
+    label: readString(producer.label, "package.producer.label", { max: 200 }),
+  };
+  const parsedTarget = {
+    pathId: readId(target.pathId, "package.target.pathId"),
+    nodeId: readId(target.nodeId, "package.target.nodeId"),
+  };
+  const seen = new Set<string>();
+  const parsedEntries = entries.map((entry, index): CompanionAttachmentPackageEntry => {
+    const path = `package.entries[${index}]`;
+    const item = readObject(entry, path);
+    const id = readId(item.id, `${path}.id`);
+    if (seen.has(id)) fail(`${path}.id`, `duplicate value "${id}"`);
+    seen.add(id);
+    const title = readString(item.title, `${path}.title`, { max: 200 });
+    const markdown = readString(item.markdown, `${path}.markdown`, { max: MAX_COMPANION_ATTACHMENT_MARKDOWN_BYTES });
+    if (new TextEncoder().encode(markdown).byteLength > MAX_COMPANION_ATTACHMENT_MARKDOWN_BYTES) {
+      fail(`${path}.markdown`, `must be at most ${MAX_COMPANION_ATTACHMENT_MARKDOWN_BYTES} bytes`);
+    }
+    const source = item.source === undefined ? undefined : readObject(item.source, `${path}.source`);
+    const attribution = item.attribution === undefined ? undefined : readObject(item.attribution, `${path}.attribution`);
+    return {
+      id,
+      title,
+      markdown,
+      ...(source === undefined ? {} : {
+        source: {
+          ...(source.url === undefined ? {} : { url: readHttpUrl(source.url, `${path}.source.url`) }),
+          ...(source.revisionUrl === undefined ? {} : { revisionUrl: readHttpUrl(source.revisionUrl, `${path}.source.revisionUrl`) }),
+          ...(source.retrievedAt === undefined ? {} : { retrievedAt: readTimestamp(source.retrievedAt, `${path}.source.retrievedAt`) }),
+        },
+      }),
+      ...(attribution === undefined ? {} : {
+        attribution: {
+          ...(attribution.credit === undefined ? {} : { credit: readString(attribution.credit, `${path}.attribution.credit`, { max: 300 }) }),
+          ...(attribution.license === undefined ? {} : { license: readString(attribution.license, `${path}.attribution.license`, { max: 300 }) }),
+        },
+      }),
+    };
+  });
+  return { format: "learning-path.attachments", version: 1, producer: parsedProducer, target: parsedTarget, entries: parsedEntries };
+}
+
 /** Workspace items: the learner's own material attached to one path. The manifest
  * is a current-state index — entries never embed content; the content files under
  * `workspaces/<pathId>/files/` are the truth. Agents write only their own
@@ -867,6 +971,8 @@ export const MAX_WORKSPACE_ITEMS = 300;
 export const MAX_WORKSPACE_ITEM_TITLE_LENGTH = 200;
 /** Notes round-trip Markdown verbatim; 256 KiB bounds one item's content file. */
 export const MAX_WORKSPACE_NOTE_BYTES = 256 * 1024;
+export const MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_COMPANION_ATTACHMENT_MARKDOWN_BYTES = 8 * 1024 * 1024;
 
 export interface WorkspaceItemLink {
   /** A node id in the owning path, or "space" for a workspace-level link. */

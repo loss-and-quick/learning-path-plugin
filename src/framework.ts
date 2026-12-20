@@ -231,6 +231,13 @@ export function buildArchitectSystemPrompt(options: ArchitectPromptOptions = {})
     ].join("\n"),
 
     [
+      "## Workspace material for a node",
+      "Use propose_workspace_items to give the learner material to work with in a node's sessions: file table-of-contents chapters, practice sets or checklists you extracted or structured from the sources.",
+      "It only proposes: the learner reviews and approves every item in the Path Hub, and nothing is filed before that. Never claim an item was filed or saved.",
+      "Prefer it over dumping long text into the path itself: the path stays structure, the workspace holds the documents.",
+    ].join("\n"),
+
+    [
       "## Output contract",
       "Call save_learning_path with a draft object containing title, goal, sourceSpine and modules. Each module needs a title and nodes; each node needs type, title, goal and a sourceAnchor OBJECT with a reference title and optionally chapter, section or pages. When the anchor is tied to an uploaded source, add sourceId and optionally locator {offset, length} from an observed chunk read.",
       "For a new path, omit path/module/node ids, timestamps, progression, interleavesNodeIds, childSessions, errors and pivotSuggestions. The server fills those in, including links to preceding nodes. An example new node: {\"type\":\"concept\",\"title\":\"Hash functions\",\"goal\":\"Explain why hashes appear irregular\",\"sourceAnchor\":{\"reference\":\"The Book of Shaders\",\"chapter\":\"Random\"}}.",

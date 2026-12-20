@@ -22,10 +22,24 @@ import type {
   PluginBackendContext,
   PluginModelSpec,
 } from "learnharness-plugin-api";
-import { ARTIFACT_TYPES, DomainValidationError, NODE_TYPES, PROGRESSION_STATES, isSourceId, parseLearningPath } from "./domain.ts";
+import {
+  ARTIFACT_TYPES,
+  DomainValidationError,
+  MAX_WORKSPACE_ITEM_TITLE_LENGTH,
+  NODE_TYPES,
+  PROGRESSION_STATES,
+  isSourceId,
+  parseLearningPath,
+} from "./domain.ts";
 import type { LearningPath, SourceAnchor, UploadedSourceReference } from "./domain.ts";
 import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP } from "./chat-to-path.ts";
 import type { ChatPathProposal } from "./chat-to-path.ts";
+import {
+  MAX_PROPOSED_ITEM_NODES,
+  MAX_PROPOSED_WORKSPACE_ITEMS,
+  PROPOSE_WORKSPACE_ITEMS_TOOL,
+} from "./workspace-proposal.ts";
+import type { WorkspaceProposal, WorkspaceProposalItem } from "./workspace-proposal.ts";
 import { buildArchitectSystemPrompt } from "./framework.ts";
 import {
   architectAccess,
@@ -35,7 +49,7 @@ import {
   uploadedSpineSources,
 } from "./source-access.ts";
 import type { AnchorSourceProblem, DraftSourceProblem } from "./source-access.ts";
-import { StoreError } from "./store.ts";
+import { MAX_SOURCE_BYTES, StoreError } from "./store.ts";
 import type { ArchitectModelConfig, LearningPathStore } from "./store.ts";
 
 /** Stable definition id: conversations reference it across activations. */
@@ -1200,6 +1214,132 @@ function updateLearningPathTool(
   };
 }
 
+/** `propose_workspace_items`: stage workspace source items for one learner
+ * review. It never files anything: the learner approves the exact proposal in
+ * the Path Hub, which re-validates it against the committed history. */
+function proposeWorkspaceItemsTool(
+  ctx: PluginBackendContext,
+  options: ArchitectAgentOptions,
+): PluginAgentTool {
+  return {
+    name: PROPOSE_WORKSPACE_ITEMS_TOOL,
+    description:
+      "Propose documents for the learner's path workspace: file table-of-contents chapters, practice sets, " +
+      "checklists or other material you extracted or structured for a node's sessions. Each item becomes a " +
+      "source document in the workspace, linked grounds to the nodes it supports. " +
+      "This only proposes: the learner reviews and approves the items in the Path Hub, and nothing is filed " +
+      "before that. Never say the items were filed or saved.",
+    endRun: true,
+    parameters: objectSchema({
+      items: {
+        type: "array",
+        minItems: 1,
+        maxItems: MAX_PROPOSED_WORKSPACE_ITEMS,
+        items: objectSchema({
+          title: {
+            type: "string",
+            description: `Short item title (at most ${MAX_WORKSPACE_ITEM_TITLE_LENGTH} characters).`,
+          },
+          markdown: { type: "string", description: "The document itself, as Markdown." },
+          caption: { type: "string", description: "Optional one-line note shown with the item (at most 2000 characters)." },
+          nodeIds: {
+            type: "array",
+            maxItems: MAX_PROPOSED_ITEM_NODES,
+            items: { type: "string" },
+            description: "Ids of nodes in this path the document grounds. Omit for an unlinked item.",
+          },
+        }, ["title", "markdown"]),
+        description: `Workspace items to propose (1 to ${MAX_PROPOSED_WORKSPACE_ITEMS}).`,
+      },
+    }, ["items"]),
+    execute: async (_toolCallId, rawParams, signal) => {
+      assertLive(ctx, signal);
+      const chatId = options.activeChatId();
+      if (!chatId) {
+        return errorResult(
+          "No active Architect conversation. Open or create an Architect conversation before proposing workspace items.",
+        );
+      }
+      const owned = architectAccess(options.store, chatId).ownedPaths;
+      if (owned.length === 0) {
+        return errorResult(
+          "No learning path is owned by this Architect conversation; use save_learning_path to create one first.",
+        );
+      }
+      if (owned.length > 1) {
+        return errorResult(
+          `This Architect conversation owns ${owned.length} learning paths (${owned.map((candidate) => `"${candidate.title}" (${candidate.id})`).join(", ")}); ` +
+            "workspace items are proposed for exactly one path.",
+        );
+      }
+      const path = owned[0]!;
+      let params: Record<string, unknown>;
+      try {
+        params = readObject(rawParams);
+      } catch (error) {
+        return errorResult(error instanceof Error ? error.message : String(error));
+      }
+      const rawItems = params.items;
+      if (!Array.isArray(rawItems) || rawItems.length < 1 || rawItems.length > MAX_PROPOSED_WORKSPACE_ITEMS) {
+        return errorResult(`items must be an array of 1 to ${MAX_PROPOSED_WORKSPACE_ITEMS} workspace items.`);
+      }
+      const validNodeIds = path.modules.flatMap((module) => module.nodes.map((node) => node.id));
+      const knownNodeIds = new Set(validNodeIds);
+      const items: WorkspaceProposalItem[] = [];
+      for (const [index, entry] of rawItems.entries()) {
+        const at = `Item #${index + 1}`;
+        if (!isRecord(entry)) return errorResult(`${at} must be an object with title and markdown.`);
+        const title = typeof entry.title === "string" ? entry.title.trim() : "";
+        if (title.length === 0) return errorResult(`${at}: title must not be blank.`);
+        if (title.length > MAX_WORKSPACE_ITEM_TITLE_LENGTH) {
+          return errorResult(`${at}: title must be at most ${MAX_WORKSPACE_ITEM_TITLE_LENGTH} characters.`);
+        }
+        if (typeof entry.markdown !== "string" || entry.markdown.trim().length === 0) {
+          return errorResult(`${at}: markdown must be a non-blank string.`);
+        }
+        const markdown = entry.markdown;
+        if (markdown.length > MAX_SOURCE_BYTES || Buffer.byteLength(markdown, "utf8") > MAX_SOURCE_BYTES) {
+          return errorResult(`${at}: markdown exceeds the ${MAX_SOURCE_BYTES}-byte workspace source limit.`);
+        }
+        let caption: string | undefined;
+        if (entry.caption !== undefined) {
+          if (typeof entry.caption !== "string" || entry.caption.trim().length === 0) {
+            return errorResult(`${at}: caption must be a non-blank string when given.`);
+          }
+          caption = entry.caption.trim();
+          if (caption.length > 2000) return errorResult(`${at}: caption must be at most 2000 characters.`);
+        }
+        let nodeIds: string[] = [];
+        if (entry.nodeIds !== undefined) {
+          if (!Array.isArray(entry.nodeIds)) return errorResult(`${at}: nodeIds must be an array.`);
+          if (entry.nodeIds.length > MAX_PROPOSED_ITEM_NODES) {
+            return errorResult(`${at}: nodeIds may include at most ${MAX_PROPOSED_ITEM_NODES} entries.`);
+          }
+          const unknown = entry.nodeIds.filter((nodeId) => typeof nodeId !== "string" || !knownNodeIds.has(nodeId));
+          if (unknown.length > 0) {
+            return errorResult(
+              `${at}: unknown node id(s) ${unknown.map((nodeId) => JSON.stringify(nodeId)).join(", ")}. ` +
+                `Valid node ids: ${validNodeIds.join(", ") || "none"}.`,
+            );
+          }
+          nodeIds = [...new Set(entry.nodeIds as string[])];
+        }
+        items.push({ title, markdown, ...(caption === undefined ? {} : { caption }), nodeIds });
+      }
+      const proposal: WorkspaceProposal = {
+        pathId: path.id,
+        pathTitle: path.title,
+        pathUpdatedAt: path.updatedAt,
+        items,
+      };
+      return textResult(
+        proposal,
+        `Proposed ${items.length} workspace item(s) for "${path.title}". Nothing was filed; the learner must approve them in the Path Hub.`,
+      );
+    },
+  };
+}
+
 /** Build the definition the host registers; exposed for lifecycle assertions. */
 export function buildArchitectDefinition(
   ctx: PluginBackendContext,
@@ -1218,6 +1358,7 @@ export function buildArchitectDefinition(
       listUploadedSourcesTool(ctx, options),
       readUploadedSourceChunkTool(ctx, options),
       getLearningPathTool(ctx, options),
+      proposeWorkspaceItemsTool(ctx, options),
       updateLearningPathTool(ctx, options, requiresApproval),
       saveLearningPathTool(ctx, options, false, requiresApproval),
       saveLearningPathTool(ctx, options, true, requiresApproval),

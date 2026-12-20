@@ -657,10 +657,15 @@ export function createWorkspacePane(
     return parts.length === 0 ? undefined : `Source: ${parts.join(" · ")}`.slice(0, 2000);
   }
 
-  function openAttachmentPackagePreview(pkg: CompanionAttachmentPackage): void {
+  /** Opens the package preview; resolves once the dialog is closed, however
+   * it was closed, so a batch can wait for one confirmation at a time. */
+  function openAttachmentPackagePreview(pkg: CompanionAttachmentPackage): Promise<void> {
     const targetNode = lastPath && pkg.target.pathId === lastPath.id ? findNode(lastPath, pkg.target.nodeId) : null;
-    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
-    const close = (): void => { const current = dialog; dialog = null; current?.dispose(); };
+    let settled = false;
+    const finished = new Promise<void>((resolve) => {
+      const settle = (): void => { if (!settled) { settled = true; resolve(); } };
+      let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
+      const close = (): void => { const current = dialog; dialog = null; current?.dispose(); };
     dialog = ctx.ui.openDialog({
       title: `Import package — ${pkg.producer.label}`,
       content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
@@ -724,21 +729,38 @@ export function createWorkspacePane(
         }, { signal: contentSignal });
         dialogHandles.push(confirm);
         rows.forEach((row) => row.input.addEventListener("change", () => { if (!completed) confirm.update({ label: `Attach ${rows.filter((candidate) => candidate.input.checked).length} items` }); }, { signal: contentSignal }));
-        return () => { confirm.dispose(); dialogHandles = dialogHandles.filter((handle) => handle !== confirm); root.remove(); };
+        return () => {
+          confirm.dispose();
+          dialogHandles = dialogHandles.filter((handle) => handle !== confirm);
+          root.remove();
+          settle();
+        };
       },
     }, { signal });
     dialogHandles.push(dialog);
+    });
+    return finished;
   }
 
-  function importAttachmentPackage(file: File): void {
-    void (async () => {
-      if (file.size > MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES) { showPackageError(`Package must be at most ${MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES} bytes.`); return; }
+  /** Import every chosen package in order, awaiting each preview's close
+   * before opening the next; one bad file reports its name and never blocks
+   * the rest of the batch. */
+  async function importAttachmentPackages(files: readonly File[]): Promise<void> {
+    for (const file of files) {
+      if (disposed || signal.aborted) return;
+      if (file.size > MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES) {
+        showPackageError(`${file.name}: package must be at most ${MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES} bytes.`);
+        continue;
+      }
       try {
         const text = await file.text();
         const pkg = parseCompanionAttachmentPackage(JSON.parse(text), file.size);
-        openAttachmentPackagePreview(pkg);
-      } catch (error) { showPackageError(`Could not import package: ${describeError(error)}`); }
-    })();
+        if (disposed || signal.aborted) return;
+        await openAttachmentPackagePreview(pkg);
+      } catch (error) {
+        showPackageError(`${file.name}: could not import package: ${describeError(error)}`);
+      }
+    }
   }
 
   function showPackageError(message: string): void {
@@ -791,15 +813,18 @@ export function createWorkspacePane(
     if (companionAttachmentImportEnabled) {
       const packageInput = element(document, "input", "lp-file-input");
       packageInput.type = "file";
+      packageInput.multiple = true;
       packageInput.accept = ".json,application/json";
       packageInput.hidden = true;
-      packageInput.setAttribute("aria-label", "Select a companion attachment package");
+      packageInput.setAttribute("aria-label", "Select companion attachment packages");
       zone.append(packageInput);
       nativeButton(pickerHost, "Import package…", () => packageInput.click(), { variant: "outline", size: "sm" });
       packageInput.addEventListener("change", () => {
-        const file = packageInput.files?.[0];
-        if (file) importAttachmentPackage(file);
+        const files = [...(packageInput.files ?? [])];
         packageInput.value = "";
+        // One package at a time: each preview is confirmed (or cancelled)
+        // before the next one opens, so a batch can never write unreviewed.
+        if (files.length > 0) void importAttachmentPackages(files);
       }, { signal });
     }
 

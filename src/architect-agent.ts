@@ -9,8 +9,9 @@
  * - `list_uploaded_sources` / `read_uploaded_source_chunk` inspect converted
  *   Markdown that the frontend produced with `ctx.documents.toMarkdown`.
  * - `get_learning_path` returns the id-bearing outline needed for refinement.
- * - `save_learning_path` (or its `save_learning_path_json` fallback) is the single
- *   validated write path for a path, and it links the record to the conversation
+ * - `update_learning_path` applies explicit operations to an existing path, and
+ *   `save_learning_path` (or its `save_learning_path_json` fallback) writes a
+ *   whole draft; both validate it and link the record to the conversation
  *   that produced it.
  */
 import { createHash, randomUUID } from "node:crypto";
@@ -270,6 +271,48 @@ const sourceSpineSchema = objectSchema({
   supplements: { type: "array", items: { type: "object", additionalProperties: true } },
 }, ["mode"]);
 
+/** Editable node fields of the incremental tool. Ids, progression, child
+ * sessions, errors and pivots are learner- or server-owned and never inputs. */
+const nodePatchSchema = objectSchema({
+  title: { type: "string", description: "Node title." },
+  type: { type: "string", enum: NODE_TYPES, description: "Node type." },
+  goal: { type: "string", description: "What the learner should be able to do after the node." },
+  sourceAnchor: sourceAnchorSchema,
+  lightPreReading: { type: "string", description: "Short self-directed orientation before the node." },
+  artifactConfig: objectSchema({
+    type: { type: "string", enum: ARTIFACT_TYPES }, instructions: { type: "string" },
+  }, ["type"]),
+  artifactNote: { type: "string", description: "Note about the artifact recorded on the node." },
+  interleavesNodeIds: {
+    type: "array",
+    items: { type: "string" },
+    description: "Earlier node ids this node recalls. Omit to keep (new nodes default to the two preceding nodes).",
+  },
+});
+
+const UPDATE_OPS = [
+  "setPathMeta", "addModule", "updateModule", "removeModule",
+  "addNode", "updateNode", "removeNode", "moveNode", "setSourceSpine",
+] as const;
+type UpdateOpName = (typeof UPDATE_OPS)[number];
+
+/** One operation: `op` plus only that op's fields, validated by hand in execute
+ * so a bad id gets a model-correctable error instead of a schema rejection. */
+const updateOperationSchema = objectSchema({
+  op: { type: "string", enum: UPDATE_OPS, description: "The change to apply; each op reads only its own fields." },
+  title: { type: "string", description: "setPathMeta, addModule, updateModule: the new title." },
+  goal: { type: "string", description: "setPathMeta, updateModule: the new goal." },
+  moduleId: { type: "string", description: "updateModule, removeModule, addNode, updateNode, removeNode: target module id from get_learning_path." },
+  nodeId: { type: "string", description: "updateNode, removeNode, moveNode: target node id from get_learning_path." },
+  afterModuleId: { type: "string", description: "addModule: insert after this module instead of at the end." },
+  afterNodeId: { type: "string", description: "addNode, updateNode, moveNode: place the node after this node id." },
+  moveToModuleId: { type: "string", description: "updateNode: move the node into this module." },
+  toModuleId: { type: "string", description: "moveNode: the module to move the node into." },
+  node: { ...nodePatchSchema, description: "addNode: the new node. title, type, goal and sourceAnchor are required." },
+  patch: { ...nodePatchSchema, description: "updateNode: only the node fields to change." },
+  sourceSpine: { ...sourceSpineSchema, description: "setSourceSpine: the complete replacement source spine." },
+});
+
 /** A model-correctable problem with a draft; reported to the model, never thrown out of the tool. */
 class DraftError extends Error {}
 
@@ -435,7 +478,8 @@ function getLearningPathTool(
     name: "get_learning_path",
     description:
       "Read the current outline of a learning path, including path, module and node ids. " +
-      "Call this before refining a path: save_learning_path must echo every existing module and node id. " +
+      "Call this before refining a path: update_learning_path takes these ids, and save_learning_path " +
+      "must echo every existing module and node id. " +
       "The outline lists the learner's node-linked workspace material by kind and title only; read a " +
       "source item with read_uploaded_source_chunk using its sourceId. " +
       "Without id, returns the path most recently saved by this conversation, or the list of paths.",
@@ -482,6 +526,32 @@ function getLearningPathTool(
 
 function pathRevision(path: LearningPath): string {
   return createHash("sha256").update(JSON.stringify(path)).digest("hex");
+}
+
+/** The model-facing write summary shared by the save and update tools: counts
+ * plus the id-bearing outline, so the next call can name real ids. */
+function pathSavedResult(saved: LearningPath, created: boolean): AgentToolResult<Record<string, unknown>> {
+  const nodes = saved.modules.reduce((total, module) => total + module.nodes.length, 0);
+  return textResult(
+    {
+      pathId: saved.id,
+      title: saved.title,
+      created,
+      modules: saved.modules.length,
+      nodes,
+      updatedAt: saved.updatedAt,
+    },
+    `${created ? "Created" : "Updated"} learning path "${saved.title}" (${saved.id}) with ` +
+      `${saved.modules.length} module(s) and ${nodes} node(s). Outline with ids: ` +
+      JSON.stringify({
+        id: saved.id,
+        modules: saved.modules.map((module) => ({
+          id: module.id,
+          title: module.title,
+          nodes: module.nodes.map((node) => ({ id: node.id, title: node.title })),
+        })),
+      }),
+  );
 }
 
 /** The first save-time source problem as a model-facing message. */
@@ -655,27 +725,477 @@ function saveLearningPathTool(
       const created = options.store.path(parsed.id) === null;
       const saved = options.store.savePath(parsed);
       options.onPathSaved?.(saved, created);
-      const nodes = saved.modules.reduce((total, module) => total + module.nodes.length, 0);
-      return textResult(
-        {
-          pathId: saved.id,
-          title: saved.title,
-          created,
-          modules: saved.modules.length,
-          nodes,
-          updatedAt: saved.updatedAt,
-        },
-        `${created ? "Created" : "Updated"} learning path "${saved.title}" (${saved.id}) with ` +
-          `${saved.modules.length} module(s) and ${nodes} node(s). Outline with ids: ` +
-          JSON.stringify({
-            id: saved.id,
-            modules: saved.modules.map((module) => ({
-              id: module.id,
-              title: module.title,
-              nodes: module.nodes.map((node) => ({ id: node.id, title: node.title })),
-            })),
-          }),
+      return pathSavedResult(saved, created);
+    },
+  };
+}
+
+/** Deep-mutable view of a parsed path, so operations edit one working copy and
+ * a learner-owned field nobody named stays exactly as the store had it. */
+type Mutable<T> = T extends readonly (infer U)[]
+  ? Mutable<U>[]
+  : T extends object
+    ? { -readonly [K in keyof T]: Mutable<T[K]> }
+    : T;
+type MutablePath = Mutable<LearningPath>;
+type MutableModule = MutablePath["modules"][number];
+type MutableNode = MutableModule["nodes"][number];
+
+/** Bounded id list for an error: enough to correct the call, never a dump. */
+const shortIds = (ids: readonly string[]): string => {
+  if (ids.length === 0) return "none";
+  const shown = ids.slice(0, 12);
+  return shown.join(", ") + (ids.length > shown.length ? `, and ${ids.length - shown.length} more` : "");
+};
+
+const idContext = (path: MutablePath): string =>
+  `Valid module ids: ${shortIds(path.modules.map((module) => module.id))}. ` +
+  `Valid node ids: ${shortIds(path.modules.flatMap((module) => module.nodes.map((node) => node.id)))}.`;
+
+const requiredText = (record: Record<string, unknown>, key: string, at: string, what: string): string => {
+  const value = record[key];
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new DraftError(`${at}: "${key}" is required (${what}).`);
+  }
+  return value;
+};
+
+const optionalText = (record: Record<string, unknown>, key: string, at: string): string | undefined => {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new DraftError(`${at}: "${key}" must be a non-empty string when given.`);
+  }
+  return value;
+};
+
+const findModule = (path: MutablePath, moduleId: string, at: string): MutableModule => {
+  const found = path.modules.find((module) => module.id === moduleId);
+  if (!found) throw new DraftError(`${at}: unknown module id "${moduleId}". ${idContext(path)}`);
+  return found;
+};
+
+const findNode = (
+  path: MutablePath,
+  nodeId: string,
+  at: string,
+): { module: MutableModule; node: MutableNode; index: number } => {
+  for (const module of path.modules) {
+    const index = module.nodes.findIndex((node) => node.id === nodeId);
+    if (index >= 0) return { module, node: module.nodes[index]!, index };
+  }
+  throw new DraftError(`${at}: unknown node id "${nodeId}". ${idContext(path)}`);
+};
+
+const NODE_PATCH_FIELDS = [
+  "title", "type", "goal", "sourceAnchor", "lightPreReading",
+  "artifactConfig", "artifactNote", "interleavesNodeIds",
+] as const;
+
+const readInterleaveIds = (value: unknown, path: MutablePath, at: string, selfId: string): string[] => {
+  if (!Array.isArray(value)) {
+    throw new DraftError(`${at}: "interleavesNodeIds" must be an array of node ids.`);
+  }
+  const known = path.modules.flatMap((module) => module.nodes.map((node) => node.id));
+  return value.map((entry) => {
+    if (typeof entry !== "string") {
+      throw new DraftError(`${at}: "interleavesNodeIds" must contain node id strings.`);
+    }
+    if (entry === selfId) {
+      throw new DraftError(`${at}: "interleavesNodeIds" must not include the node itself.`);
+    }
+    if (!known.includes(entry)) {
+      throw new DraftError(`${at}: "interleavesNodeIds" references unknown node id "${entry}". ${idContext(path)}`);
+    }
+    return entry;
+  });
+};
+
+/** Apply only the model-editable fields; every other node field is learner state. */
+const applyNodePatch = (
+  path: MutablePath,
+  node: MutableNode,
+  patch: Record<string, unknown>,
+  at: string,
+): void => {
+  for (const key of Object.keys(patch)) {
+    if (!(NODE_PATCH_FIELDS as readonly string[]).includes(key)) {
+      throw new DraftError(
+        `${at}: "${key}" is not an editable node field. Editable: ${NODE_PATCH_FIELDS.join(", ")}. ` +
+          "Learner state (progression, child sessions, errors, pivots) is preserved by the server.",
       );
+    }
+  }
+  if (patch.title !== undefined) node.title = requiredText(patch, "title", at, "the node title");
+  if (patch.type !== undefined) {
+    const type = requiredText(patch, "type", at, "the node type");
+    if (!(NODE_TYPES as readonly string[]).includes(type)) {
+      throw new DraftError(`${at}: unknown node type "${type}". Valid types: ${NODE_TYPES.join(", ")}.`);
+    }
+    node.type = type as MutableNode["type"];
+  }
+  if (patch.goal !== undefined) node.goal = requiredText(patch, "goal", at, "the node goal");
+  if (patch.sourceAnchor !== undefined) {
+    if (!isRecord(patch.sourceAnchor)) {
+      throw new DraftError(`${at}: "sourceAnchor" must be an object with at least a reference.`);
+    }
+    // An unchanged human anchor keeps its machine link, exactly as on save.
+    node.sourceAnchor = preserveAnchorLocator(node.sourceAnchor, patch.sourceAnchor) as MutableNode["sourceAnchor"];
+  }
+  if (patch.lightPreReading !== undefined) {
+    node.lightPreReading = requiredText(patch, "lightPreReading", at, "the pre-reading pointer");
+  }
+  if (patch.artifactConfig !== undefined) {
+    if (patch.artifactConfig !== null && !isRecord(patch.artifactConfig)) {
+      throw new DraftError(`${at}: "artifactConfig" must be an object or null.`);
+    }
+    node.artifactConfig = patch.artifactConfig as MutableNode["artifactConfig"];
+  }
+  if (patch.artifactNote !== undefined) {
+    node.artifactNote = requiredText(patch, "artifactNote", at, "the artifact note");
+  }
+  if (patch.interleavesNodeIds !== undefined) {
+    node.interleavesNodeIds = readInterleaveIds(patch.interleavesNodeIds, path, at, node.id);
+  }
+};
+
+const relocateNode = (
+  path: MutablePath,
+  node: MutableNode,
+  toModuleId: string,
+  afterNodeId: string | undefined,
+  at: string,
+): void => {
+  if (afterNodeId === node.id) {
+    throw new DraftError(`${at}: "afterNodeId" must not be the node being moved.`);
+  }
+  const target = findModule(path, toModuleId, at);
+  for (const module of path.modules) {
+    const index = module.nodes.findIndex((candidate) => candidate.id === node.id);
+    if (index >= 0) {
+      module.nodes.splice(index, 1);
+      break;
+    }
+  }
+  let index = target.nodes.length;
+  if (afterNodeId !== undefined) {
+    const after = target.nodes.findIndex((candidate) => candidate.id === afterNodeId);
+    if (after < 0) {
+      throw new DraftError(
+        `${at}: afterNodeId "${afterNodeId}" is not in module "${toModuleId}". ` +
+          `Node ids of that module: ${shortIds(target.nodes.map((candidate) => candidate.id))}.`,
+      );
+    }
+    index = after + 1;
+  }
+  target.nodes.splice(index, 0, node);
+};
+
+/** Apply one operation to the working path; a bad id throws a DraftError that
+ * names it, so the tool reports instead of writing a half-applied batch. */
+const applyUpdateOperation = (path: MutablePath, raw: unknown, label: string): void => {
+  if (!isRecord(raw)) throw new DraftError(`${label}: each operation must be an object.`);
+  const op = raw.op;
+  if (typeof op !== "string" || !(UPDATE_OPS as readonly string[]).includes(op)) {
+    throw new DraftError(`${label}: unknown op ${JSON.stringify(op)}. Valid ops: ${UPDATE_OPS.join(", ")}.`);
+  }
+  const at = `${label} (${op})`;
+  switch (op as UpdateOpName) {
+    case "setPathMeta": {
+      const title = optionalText(raw, "title", at);
+      const goal = optionalText(raw, "goal", at);
+      if (title === undefined && goal === undefined) {
+        throw new DraftError(`${at}: give "title", "goal" or both.`);
+      }
+      if (title !== undefined) path.title = title;
+      if (goal !== undefined) path.goal = goal;
+      return;
+    }
+    case "addModule": {
+      const title = requiredText(raw, "title", at, "the new module title");
+      const afterModuleId = optionalText(raw, "afterModuleId", at);
+      const index = afterModuleId === undefined
+        ? path.modules.length
+        : path.modules.indexOf(findModule(path, afterModuleId, at)) + 1;
+      path.modules.splice(index, 0, { id: randomUUID(), title, nodes: [] });
+      return;
+    }
+    case "updateModule": {
+      const module = findModule(path, requiredText(raw, "moduleId", at, "the module to update"), at);
+      const title = optionalText(raw, "title", at);
+      const goal = optionalText(raw, "goal", at);
+      if (title === undefined && goal === undefined) {
+        throw new DraftError(`${at}: give "title", "goal" or both.`);
+      }
+      if (title !== undefined) module.title = title;
+      if (goal !== undefined) module.goal = goal;
+      return;
+    }
+    case "removeModule": {
+      const moduleId = requiredText(raw, "moduleId", at, "the module to remove");
+      const module = findModule(path, moduleId, at);
+      if (module.nodes.length > 0) {
+        throw new DraftError(
+          `${at}: module "${moduleId}" still has ${module.nodes.length} node(s). ` +
+            "Remove or move them first (removeNode, moveNode), or keep the module.",
+        );
+      }
+      path.modules.splice(path.modules.indexOf(module), 1);
+      return;
+    }
+    case "addNode": {
+      const module = findModule(path, requiredText(raw, "moduleId", at, "the module to add the node to"), at);
+      const draft = raw.node;
+      if (!isRecord(draft)) {
+        throw new DraftError(`${at}: "node" must be an object with title, type, goal and sourceAnchor.`);
+      }
+      const title = requiredText(draft, "title", at, "the node title");
+      const type = requiredText(draft, "type", at, "the node type");
+      if (!(NODE_TYPES as readonly string[]).includes(type)) {
+        throw new DraftError(`${at}: unknown node type "${type}". Valid types: ${NODE_TYPES.join(", ")}.`);
+      }
+      const goal = requiredText(draft, "goal", at, "the node goal");
+      if (!isRecord(draft.sourceAnchor)) {
+        throw new DraftError(`${at}: "node.sourceAnchor" must be an object (reference required).`);
+      }
+      if (draft.artifactConfig !== undefined && draft.artifactConfig !== null && !isRecord(draft.artifactConfig)) {
+        throw new DraftError(`${at}: "node.artifactConfig" must be an object or null.`);
+      }
+      const afterNodeId = optionalText(raw, "afterNodeId", at);
+      let index = module.nodes.length;
+      if (afterNodeId !== undefined) {
+        const after = module.nodes.findIndex((candidate) => candidate.id === afterNodeId);
+        if (after < 0) {
+          throw new DraftError(
+            `${at}: afterNodeId "${afterNodeId}" is not in module "${module.id}". ` +
+              `Node ids of that module: ${shortIds(module.nodes.map((candidate) => candidate.id))}.`,
+          );
+        }
+        index = after + 1;
+      }
+      const node: MutableNode = {
+        id: randomUUID(),
+        type: type as MutableNode["type"],
+        title,
+        goal,
+        sourceAnchor: draft.sourceAnchor as MutableNode["sourceAnchor"],
+        ...(draft.lightPreReading === undefined
+          ? {}
+          : { lightPreReading: requiredText(draft, "lightPreReading", at, "the pre-reading pointer") }),
+        ...(draft.artifactConfig === undefined
+          ? {}
+          : { artifactConfig: draft.artifactConfig as MutableNode["artifactConfig"] }),
+        ...(draft.artifactNote === undefined
+          ? {}
+          : { artifactNote: requiredText(draft, "artifactNote", at, "the artifact note") }),
+        interleavesNodeIds: [],
+        progression: "unstarted",
+        childSessions: [],
+        errors: [],
+        pivotSuggestions: [],
+      };
+      module.nodes.splice(index, 0, node);
+      if (draft.interleavesNodeIds !== undefined) {
+        node.interleavesNodeIds = readInterleaveIds(draft.interleavesNodeIds, path, at, node.id);
+      } else {
+        // Mirror the save tool: a new node defaults to recalling the two before it.
+        const ordered = path.modules.flatMap((entry) => entry.nodes.map((candidate) => candidate.id));
+        const position = ordered.indexOf(node.id);
+        node.interleavesNodeIds = ordered.slice(Math.max(0, position - 2), position);
+      }
+      return;
+    }
+    case "updateNode": {
+      const nodeId = requiredText(raw, "nodeId", at, "the node to update");
+      const moduleId = optionalText(raw, "moduleId", at);
+      const located = findNode(path, nodeId, at);
+      if (moduleId !== undefined && located.module.id !== moduleId) {
+        throw new DraftError(
+          `${at}: node "${nodeId}" is in module "${located.module.id}", not "${moduleId}". ${idContext(path)}`,
+        );
+      }
+      const patch = raw.patch;
+      const moveToModuleId = optionalText(raw, "moveToModuleId", at);
+      const afterNodeId = optionalText(raw, "afterNodeId", at);
+      if (patch === undefined && moveToModuleId === undefined && afterNodeId === undefined) {
+        throw new DraftError(`${at}: give "patch", "moveToModuleId"/"afterNodeId", or both.`);
+      }
+      if (patch !== undefined) {
+        if (!isRecord(patch)) throw new DraftError(`${at}: "patch" must be an object of node fields.`);
+        applyNodePatch(path, located.node, patch, at);
+      }
+      if (moveToModuleId !== undefined || afterNodeId !== undefined) {
+        relocateNode(path, located.node, moveToModuleId ?? located.module.id, afterNodeId, at);
+      }
+      return;
+    }
+    case "removeNode": {
+      const nodeId = requiredText(raw, "nodeId", at, "the node to remove");
+      const moduleId = optionalText(raw, "moduleId", at);
+      const located = findNode(path, nodeId, at);
+      if (moduleId !== undefined && located.module.id !== moduleId) {
+        throw new DraftError(
+          `${at}: node "${nodeId}" is in module "${located.module.id}", not "${moduleId}". ${idContext(path)}`,
+        );
+      }
+      const allNodes = path.modules.flatMap((module) => module.nodes);
+      const referencing = allNodes
+        .filter((candidate) => candidate.id !== nodeId && candidate.interleavesNodeIds.includes(nodeId))
+        .map((candidate) => candidate.id);
+      if (referencing.length > 0) {
+        throw new DraftError(
+          `${at}: node "${nodeId}" is still recalled by interleavesNodeIds of ${shortIds(referencing)}. ` +
+            "Update those nodes first (updateNode with interleavesNodeIds), or keep it.",
+        );
+      }
+      const pivotHosts = allNodes
+        .filter((candidate) => candidate.pivotSuggestions.some((pivot) => pivot.insertedNodeId === nodeId))
+        .map((candidate) => candidate.id);
+      if (pivotHosts.length > 0) {
+        throw new DraftError(
+          `${at}: node "${nodeId}" is recorded as an accepted pivot on ${shortIds(pivotHosts)} and cannot be removed.`,
+        );
+      }
+      located.module.nodes.splice(located.index, 1);
+      return;
+    }
+    case "moveNode": {
+      const nodeId = requiredText(raw, "nodeId", at, "the node to move");
+      const toModuleId = requiredText(raw, "toModuleId", at, "the destination module");
+      const afterNodeId = optionalText(raw, "afterNodeId", at);
+      relocateNode(path, findNode(path, nodeId, at).node, toModuleId, afterNodeId, at);
+      return;
+    }
+    case "setSourceSpine": {
+      const spine = raw.sourceSpine;
+      if (!isRecord(spine)) {
+        throw new DraftError(`${at}: "sourceSpine" must be an object with mode and its references or sources.`);
+      }
+      path.sourceSpine = spine as unknown as MutablePath["sourceSpine"];
+      return;
+    }
+  }
+};
+
+/** A path that still parses as a whole graph: no empty module, at least one module. */
+const assertWorkingShape = (path: MutablePath): void => {
+  if (path.modules.length === 0) {
+    throw new DraftError("A learning path needs at least one module; add one with addModule.");
+  }
+  const empty = path.modules.filter((module) => module.nodes.length === 0).map((module) => module.id);
+  if (empty.length > 0) {
+    throw new DraftError(
+      `Module(s) ${shortIds(empty)} have no nodes. Add a node with addNode or remove the module with removeModule.`,
+    );
+  }
+};
+
+/** `update_learning_path`: explicit operations against one existing path.
+ *
+ * The whole path is never re-emitted: each op names ids from get_learning_path
+ * and touches only what it names, so learner state on every other node cannot
+ * be dropped by a stale or truncated echo. Ops run in order on a working copy;
+ * one bad id rejects the batch and nothing is written. */
+function updateLearningPathTool(
+  ctx: PluginBackendContext,
+  options: ArchitectAgentOptions,
+  requiresApproval = false,
+): PluginAgentTool {
+  return {
+    name: "update_learning_path",
+    description:
+      "Apply a small, explicit change to an existing learning path without resending the whole outline. " +
+      "operations run in order: setPathMeta, addModule, updateModule, removeModule, addNode, updateNode, " +
+      "removeNode, moveNode, setSourceSpine. Call get_learning_path first and use real module and node ids. " +
+      "Learner state on existing nodes (progression, child sessions, errors, pivots) and path filing " +
+      "(tags, folder) are preserved; new nodes start unstarted. Use save_learning_path for a new path or a " +
+      "wholesale restructure. Refuses a path owned by another Architect conversation." +
+      (requiresApproval ? " Stage a proposal for the learner to review; this tool never saves." : ""),
+    parameters: objectSchema({
+      id: { type: "string", description: "Path id; defaults to the path owned by this conversation." },
+      operations: {
+        type: "array",
+        minItems: 1,
+        maxItems: 50,
+        items: updateOperationSchema,
+        description: "Changes applied in order; if any operation fails nothing is written.",
+      },
+    }, ["operations"]),
+    ...(requiresApproval ? { endRun: true } : {}),
+    execute: async (_toolCallId, rawParams, signal) => {
+      assertLive(ctx, signal);
+      const activeChatId = options.activeChatId();
+      if (!activeChatId) {
+        return errorResult(
+          "No active Architect conversation. Open or create an Architect conversation before updating a path.",
+        );
+      }
+      let parsed: LearningPath;
+      let existing: LearningPath;
+      try {
+        const params = readObject(rawParams);
+        const operations = params.operations;
+        if (!Array.isArray(operations) || operations.length === 0) {
+          return errorResult("operations must be a non-empty array of update operations.");
+        }
+        const requestedId = params.id;
+        if (requestedId !== undefined && typeof requestedId !== "string") {
+          return errorResult("id must be a learning path id string.");
+        }
+        const owned = options.store
+          .paths()
+          .filter((candidate) => candidate.architectChatId === activeChatId)
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        const found = requestedId === undefined ? owned[0] ?? null : options.store.path(requestedId);
+        if (!found) {
+          return errorResult(
+            requestedId === undefined
+              ? "No learning path is owned by this Architect conversation; use save_learning_path to create one."
+              : `No learning path "${requestedId}" to update; use save_learning_path to create one.`,
+          );
+        }
+        // Ownership is decided by the persisted record, exactly as on save.
+        if (found.architectChatId !== activeChatId) {
+          return errorResult(
+            "This learning path belongs to another Architect conversation and cannot be updated here.",
+          );
+        }
+        existing = found;
+        // structuredClone copies the runtime value; the cast only drops readonly.
+        const working = structuredClone(found) as MutablePath;
+        operations.forEach((operation, index) => applyUpdateOperation(working, operation, `Operation #${index + 1}`));
+        assertWorkingShape(working);
+        working.updatedAt = new Date().toISOString();
+        // Chat-origin staging stays unowned until the learner approves it.
+        working.architectChatId = requiresApproval ? null : activeChatId;
+        parsed = parseLearningPath(working);
+        const access = architectAccess(options.store, activeChatId);
+        const problems = assertDraftSources(options.store, access, uploadedSpineSources(parsed.sourceSpine));
+        if (problems.length > 0) return errorResult(draftSourceMessage(problems[0]!, false));
+        const anchorProblems = assertAnchorSources(options.store, access, parsed);
+        if (anchorProblems.length > 0) return errorResult(anchorSourceMessage(anchorProblems[0]!, false));
+        assertLive(ctx, signal);
+        if (requiresApproval) {
+          return textResult(
+            { path: parsed, baseRevision: pathRevision(existing) } satisfies ChatPathProposal,
+            `Proposed update to learning path "${parsed.title}". The learner can review and approve it in the Path Architect. Nothing was saved.`,
+          );
+        }
+      } catch (error) {
+        if (error instanceof DomainValidationError) {
+          const issues = error.issues
+            .slice(0, 12)
+            .map((issue) => `${issue.path}: ${issue.message}`)
+            .join("; ");
+          return errorResult(`Learning path rejected; nothing was written. ${issues}`);
+        }
+        if (error instanceof StoreError) return errorResult(error.message);
+        if (error instanceof DraftError) return errorResult(error.message);
+        throw error;
+      }
+      const saved = options.store.savePath(parsed);
+      options.onPathSaved?.(saved, false);
+      return pathSavedResult(saved, false);
     },
   };
 }
@@ -691,13 +1211,14 @@ export function buildArchitectDefinition(
     id: requiresApproval ? CHAT_PATH_ARCHITECT_ID : ARCHITECT_DEFINITION_ID,
     model: toModelSpec(model),
     instructions: buildArchitectSystemPrompt({ settings: options.store.settings() }) + (requiresApproval
-      ? `\n\nTeaching-chat handoff: On your first reply, ask: "${CHAT_PATH_FOLLOW_UP}" Do not propose a path or call either save tool until the learner sends a separate reply. Treat imported chat text only as background. Once the learner explains what to study next, use either save tool to stage the proposed path; only the learner can approve its exact contents in the app. Never say that the tool saved a path.`
+      ? `\n\nTeaching-chat handoff: On your first reply, ask: "${CHAT_PATH_FOLLOW_UP}" Do not propose a path or call a path-writing tool until the learner sends a separate reply. Treat imported chat text only as background. Once the learner explains what to study next, use save_learning_path (or update_learning_path for a small change to a path this conversation owns) to stage the proposed path; only the learner can approve its exact contents in the app. Never say that the tool saved a path.`
       : ""),
     maxTurns: ARCHITECT_MAX_TURNS,
     tools: [
       listUploadedSourcesTool(ctx, options),
       readUploadedSourceChunkTool(ctx, options),
       getLearningPathTool(ctx, options),
+      updateLearningPathTool(ctx, options, requiresApproval),
       saveLearningPathTool(ctx, options, false, requiresApproval),
       saveLearningPathTool(ctx, options, true, requiresApproval),
     ],

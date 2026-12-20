@@ -68,6 +68,7 @@ test("refinement mode summarizes the existing path and keeps ids stable", () => 
   assert.ok(prompt.includes(path.title));
   assert.ok(prompt.includes(path.id));
   assert.match(prompt, /Keep existing ids, titles and source anchors stable/);
+  assert.match(prompt, /use update_learning_path with explicit operations/);
   assert.match(prompt, /never silently reorder, delete or rename existing nodes/);
   assert.doesNotMatch(prompt, PACING);
 });

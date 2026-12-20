@@ -71,7 +71,7 @@ test("Architect definition is reconstructed on activation and released on cleanu
   assert.ok(definition);
   assert.deepEqual(
     (definition.tools ?? []).map((tool) => tool.name),
-    ["list_uploaded_sources", "read_uploaded_source_chunk", "get_learning_path", "save_learning_path", "save_learning_path_json"],
+    ["list_uploaded_sources", "read_uploaded_source_chunk", "get_learning_path", "update_learning_path", "save_learning_path", "save_learning_path_json"],
   );
   assert.match(definition.instructions, /Learning Path Architect/);
   assert.deepEqual(definition.model, {
@@ -564,6 +564,31 @@ test("weak-model argument shapes pass real tool validation after prepareArgument
   assert.deepEqual(validate({ path: draft }), draft, "a single { path } wrapper is unwrapped");
 });
 
+test("update_learning_path schema accepts a well-formed operation batch", async (t) => {
+  const h = host(t);
+  await createConversation(h);
+  const tool = h.tool("update_learning_path");
+  const args = {
+    operations: [
+      { op: "setPathMeta", title: "Retitled" },
+      { op: "addModule", title: "New module", afterModuleId: "module-structure" },
+      { op: "addNode", moduleId: "m", node: { type: "concept", title: "T", goal: "G", sourceAnchor: { reference: "R" } } },
+      { op: "updateNode", nodeId: "n", patch: { title: "T2", interleavesNodeIds: ["a"] }, moveToModuleId: "m2", afterNodeId: "b" },
+      { op: "moveNode", nodeId: "n", toModuleId: "m2" },
+      { op: "setSourceSpine", sourceSpine: { mode: "canonical", references: [{ title: "R", kind: "textbook" }] } },
+    ],
+  };
+  const validated = validateToolArguments(
+    tool as never,
+    { type: "toolCall", id: "call-1", name: tool.name, arguments: args } as never,
+  );
+  assert.deepEqual(validated, args);
+  assert.throws(
+    () => validateToolArguments(tool as never, { type: "toolCall", id: "call-2", name: tool.name, arguments: { operations: [] } } as never),
+    /Validation failed/,
+  );
+});
+
 test("refinement reads ids back, preserves learner state and path preferences", async (t) => {
   const h = host(t);
   await startArchitectRun(h);
@@ -625,6 +650,229 @@ test("refinement reads ids back, preserves learner state and path preferences", 
   assert.equal(truncated.isError, true);
   assert.ok(truncated.details.error.includes(second.id), "the rejection names the missing node id");
   assert.match(truncated.details.error, /get_learning_path/);
+});
+
+test("update_learning_path patches one node without resending the path and preserves learner state", async (t) => {
+  const h = host(t);
+  await startArchitectRun(h);
+  const saved = await h.runTool<ToolResult>("save_learning_path", rawPath());
+  assert.equal(saved.isError, undefined, saved.details?.error);
+  const before = (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
+
+  const updated = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{
+      op: "addNode", moduleId: "module-structure", afterNodeId: "n-concept",
+      node: {
+        type: "skill", title: "Eigenvalues", goal: "Compute eigenvalues",
+        sourceAnchor: { reference: "OSTEP", chapter: "27" },
+      },
+    }],
+  });
+  assert.equal(updated.isError, undefined, updated.details?.error);
+  assert.deepEqual(
+    { pathId: updated.details.pathId, title: updated.details.title, created: updated.details.created, modules: updated.details.modules, nodes: updated.details.nodes },
+    { pathId: "path-linear-algebra", title: "Linear algebra from canon", created: false, modules: 2, nodes: 7 },
+  );
+
+  const after = (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
+  assert.equal(after.createdAt, before.createdAt, "identity survives an update");
+  assert.equal(after.updatedAt, updated.details.updatedAt);
+  const structure = after.modules[0].nodes;
+  assert.deepEqual(structure.map((node: any) => node.title), ["Node n-holistic", "Node n-concept", "Eigenvalues", "Node n-skill"]);
+  const added = structure[2];
+  assert.match(added.id, /^[0-9a-f-]{36}$/, "new node ids are server-generated");
+  assert.equal(added.progression, "unstarted");
+  assert.deepEqual(added.childSessions, []);
+  assert.deepEqual(added.errors, []);
+  assert.deepEqual(added.interleavesNodeIds, ["n-holistic", "n-concept"], "a new node recalls the two preceding nodes");
+  // Learner state on the untouched nodes is exactly what the store had.
+  assert.equal(structure[0].progression, "consolidated");
+  assert.equal(structure[0].errors.length, 1);
+  assert.equal(structure[1].progression, "in_progress");
+  assert.equal(structure[1].childSessions.length, 1);
+  assert.equal(structure[3].errors.length, 1);
+  assert.equal(structure[3].pivotSuggestions.length, 1);
+  assert.equal(after.artifactDefault, "retrieval_cue", "path preferences are untouched");
+  assert.equal(after.architectChatId, before.architectChatId);
+  assert.ok(updated.content[0]!.text.includes(added.id), "the result outlines the new id");
+});
+
+test("update_learning_path preserves an unchanged anchor link and drops it on a rewritten anchor", async (t) => {
+  const h = host(t);
+  const chatId = await startArchitectRun(h);
+  const source = await saveSource(h, "anchored.md", "# Chapter one\n\nAlpha beta gamma delta epsilon.", chatId);
+  const drafted = rawPath();
+  drafted.id = "path-anchored";
+  drafted.sourceSpine = { mode: "uploaded", sources: [source.reference] };
+  drafted.modules[0].nodes[0].sourceAnchor = {
+    reference: "anchored.md",
+    sourceId: source.reference.sourceId,
+    locator: { offset: 14, length: 11 },
+  };
+  const saved = await h.runTool<ToolResult>("save_learning_path", drafted);
+  assert.equal(saved.isError, undefined, saved.details?.error);
+  const node = async () =>
+    (await h.call<{ path: any }>("paths.get", { id: "path-anchored" })).path.modules[0].nodes[0];
+
+  const kept = await h.runTool<ToolResult>("update_learning_path", {
+    id: "path-anchored",
+    operations: [{ op: "updateNode", nodeId: "n-holistic", patch: { title: "Renamed map", sourceAnchor: { reference: "anchored.md" } } }],
+  });
+  assert.equal(kept.isError, undefined, kept.details?.error);
+  const keptNode = await node();
+  assert.equal(keptNode.title, "Renamed map");
+  assert.equal(keptNode.sourceAnchor.sourceId, source.reference.sourceId);
+  assert.deepEqual(keptNode.sourceAnchor.locator, { offset: 14, length: 11 });
+
+  const rewritten = await h.runTool<ToolResult>("update_learning_path", {
+    id: "path-anchored",
+    operations: [{ op: "updateNode", nodeId: "n-holistic", patch: { sourceAnchor: { reference: "anchored.md", chapter: "2" } } }],
+  });
+  assert.equal(rewritten.isError, undefined, rewritten.details?.error);
+  const rewrittenNode = await node();
+  assert.equal(rewrittenNode.sourceAnchor.sourceId, undefined);
+  assert.equal(rewrittenNode.sourceAnchor.locator, undefined);
+});
+
+test("update_learning_path moves and removes explicitly and refuses dangling references", async (t) => {
+  const h = host(t);
+  await startArchitectRun(h);
+  await h.runTool("save_learning_path", rawPath());
+  const read = async () => (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
+
+  const moved = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "moveNode", nodeId: "n-bridge", toModuleId: "module-structure", afterNodeId: "n-holistic" }],
+  });
+  assert.equal(moved.isError, undefined, moved.details?.error);
+  let path = await read();
+  assert.deepEqual(path.modules[0].nodes.map((entry: any) => entry.id), ["n-holistic", "n-bridge", "n-concept", "n-skill"]);
+  assert.deepEqual(path.modules[1].nodes.map((entry: any) => entry.id), ["n-contrast", "n-checkpoint"]);
+
+  // A node another node still recalls is refused, not silently pruned.
+  const refused = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "removeNode", nodeId: "n-concept" }],
+  });
+  assert.equal(refused.isError, true);
+  assert.match(refused.details.error, /n-concept/);
+  assert.match(refused.details.error, /n-skill/);
+  // A module that still has nodes is refused too.
+  const moduleRefused = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "removeModule", moduleId: "module-synthesis" }],
+  });
+  assert.equal(moduleRefused.isError, true);
+  assert.match(moduleRefused.details.error, /still has 2 node\(s\)/);
+
+  const removed = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [
+      { op: "removeNode", nodeId: "n-checkpoint" },
+      { op: "removeNode", nodeId: "n-contrast" },
+      { op: "removeNode", nodeId: "n-bridge" },
+      { op: "removeModule", moduleId: "module-synthesis" },
+    ],
+  });
+  assert.equal(removed.isError, undefined, removed.details?.error);
+  path = await read();
+  assert.equal(path.modules.length, 1);
+  assert.equal(path.modules[0].nodes.length, 3);
+});
+
+test("update_learning_path authorizes spine and anchor sources against the conversation", async (t) => {
+  const h = host(t);
+  await startArchitectRun(h);
+  const foreign = await saveSource(h, "foreign.md", "# Foreign");
+  await h.runTool("save_learning_path", rawPath());
+  const read = async () => (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
+
+  const spine = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "setSourceSpine", sourceSpine: { mode: "uploaded", sources: [foreign.reference] } }],
+  });
+  assert.equal(spine.isError, true);
+  assert.match(spine.details.error, /unavailable to this Architect conversation/);
+  assert.doesNotMatch(spine.details.error, /foreign\.md/);
+  assert.equal((await read()).sourceSpine.mode, "canonical", "a rejected batch writes nothing");
+
+  const anchor = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{
+      op: "updateNode", nodeId: "n-holistic",
+      patch: { sourceAnchor: { reference: "foreign.md", sourceId: foreign.reference.sourceId } },
+    }],
+  });
+  assert.equal(anchor.isError, true);
+  assert.match(anchor.details.error, /not in this path's source spine/);
+  assert.equal((await read()).modules[0].nodes[0].sourceAnchor.sourceId, undefined);
+});
+
+test("update_learning_path rejects unknown ids, empty operations and foreign paths without writing", async (t) => {
+  const h = host(t);
+  const owner = await startArchitectRun(h);
+  await h.runTool("save_learning_path", rawPath());
+
+  const unknown = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "updateNode", nodeId: "n-missing", patch: { title: "Nope" } }],
+  });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.details.error, /unknown node id "n-missing"/);
+  assert.match(unknown.details.error, /n-holistic/, "the error lists valid node ids");
+  assert.match(unknown.details.error, /module-structure/, "the error lists valid module ids");
+
+  const unknownOp = await h.runTool<ToolResult>("update_learning_path", { operations: [{ op: "rename", title: "x" }] });
+  assert.equal(unknownOp.isError, true);
+  assert.match(unknownOp.details.error, /unknown op/);
+
+  const empty = await h.runTool<ToolResult>("update_learning_path", { operations: [] });
+  assert.equal(empty.isError, true);
+  assert.match(empty.details.error, /non-empty array/);
+
+  await h.call("architect.abort", { id: owner });
+  await startArchitectRun(h);
+  const foreign = await h.runTool<ToolResult>("update_learning_path", {
+    id: "path-linear-algebra", operations: [{ op: "setPathMeta", title: "Taken over" }],
+  });
+  assert.equal(foreign.isError, true);
+  assert.match(foreign.details.error, /belongs to another Architect conversation/);
+  const none = await h.runTool<ToolResult>("update_learning_path", { operations: [{ op: "setPathMeta", title: "x" }] });
+  assert.equal(none.isError, true);
+  assert.match(none.details.error, /No learning path is owned by this Architect conversation/);
+
+  const path = (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
+  assert.equal(path.title, "Linear algebra from canon");
+  assert.equal(path.modules[0].nodes[0].title, "Node n-holistic");
+});
+
+test("chat-origin update_learning_path stages a proposal and writes nothing until approval", async (t) => {
+  const h = host(t);
+  const chatId = await startArchitectRun(h);
+  await h.runTool("save_learning_path", rawPath());
+  const before = (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
+  const store = openLearningPathStore(h.dataDirectory);
+  const { approveChatPathProposal, buildArchitectDefinition } = await import("../src/architect-agent.ts");
+  const definition = buildArchitectDefinition(
+    { signal: h.controller.signal } as never,
+    { provider: "test", id: "architect-model" },
+    { store, activeChatId: () => chatId },
+    true,
+  );
+  const tool = definition.tools!.find((candidate) => candidate.name === "update_learning_path")!;
+  assert.ok(tool.execute);
+  const staged = await tool.execute(
+    "stage-1",
+    { operations: [{ op: "updateNode", nodeId: "n-checkpoint", patch: { title: "Checkpoint renamed" } }] },
+    h.controller.signal,
+  ) as ToolResult;
+  assert.equal(staged.isError, undefined, staged.details?.error);
+  assert.equal(staged.details.path.modules[1].nodes[1].title, "Checkpoint renamed");
+  assert.equal(typeof staged.details.baseRevision, "string");
+  assert.match(staged.content[0]!.text, /Nothing was saved/);
+  assert.equal(
+    (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path.modules[1].nodes[1].title,
+    "Node n-checkpoint",
+    "staging never writes",
+  );
+
+  const approved = approveChatPathProposal(store, chatId, staged.details);
+  assert.equal(approved.modules[1]!.nodes[1]!.title, "Checkpoint renamed");
+  assert.equal(approved.architectChatId, chatId);
+  assert.equal(approved.createdAt, before.createdAt);
 });
 
 test("Architect saves accept only conversation-scoped uploads and legacy own-path sources", async (t) => {

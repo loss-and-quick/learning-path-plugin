@@ -20,7 +20,8 @@ export function reviewableChatPath(snapshot: PluginAgentSnapshot | null):
       userTurns++;
       proposal = null;
     } else if (userTurns >= 2 && message.role === "toolResult" &&
-      (message.toolName === "save_learning_path" || message.toolName === "save_learning_path_json")) {
+      (message.toolName === "save_learning_path" || message.toolName === "save_learning_path_json" ||
+        message.toolName === "update_learning_path")) {
       const staged = message.details as ChatPathProposal | undefined;
       if (!message.isError && staged?.path) proposal = { toolCallId: message.toolCallId, proposal: staged };
     }

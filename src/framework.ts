@@ -135,6 +135,7 @@ const refinementLines = (path: LearningPath): string => {
       present.length === 0 ? "none yet" : present.join(", ")
     }.`,
     "Call get_learning_path for the current ids before saving. Keep existing ids, titles and source anchors stable unless the learner asks for a change or the source demands a correction; echo an existing anchor's sourceId and locator unchanged when you are not changing that anchor.",
+    "For a small change (add, remove, retitle or reorder one node or module, change an anchor, or change the spine) use update_learning_path with explicit operations instead of resending the whole outline. Use save_learning_path only for a wholesale restructure.",
     "Refinement is additive and explicit: never silently reorder, delete or rename existing nodes.",
   ].join("\n");
 };
@@ -233,7 +234,7 @@ export function buildArchitectSystemPrompt(options: ArchitectPromptOptions = {})
       "## Output contract",
       "Call save_learning_path with a draft object containing title, goal, sourceSpine and modules. Each module needs a title and nodes; each node needs type, title, goal and a sourceAnchor OBJECT with a reference title and optionally chapter, section or pages. When the anchor is tied to an uploaded source, add sourceId and optionally locator {offset, length} from an observed chunk read.",
       "For a new path, omit path/module/node ids, timestamps, progression, interleavesNodeIds, childSessions, errors and pivotSuggestions. The server fills those in, including links to preceding nodes. An example new node: {\"type\":\"concept\",\"title\":\"Hash functions\",\"goal\":\"Explain why hashes appear irregular\",\"sourceAnchor\":{\"reference\":\"The Book of Shaders\",\"chapter\":\"Random\"}}.",
-      "For refinement, first call get_learning_path to read the current outline with its path, module and node ids, then save the full outline including every existing id. Learner state on existing nodes (progression, child sessions, errors, pivots) is always preserved by the server. Do not invent ids for an existing path.",
+      "For refinement, first call get_learning_path to read the current outline with its path, module and node ids. For a small change - add, remove, retitle or reorder a node or module, change an anchor or the spine - prefer update_learning_path with explicit operations: it touches only what the operations name and preserves learner state on every other node. Use save_learning_path only for a wholesale restructure, and then save the full outline including every existing id. Learner state on existing nodes (progression, child sessions, errors, pivots) is always preserved by the server. Do not invent ids for an existing path.",
       "For an outline with several nodes, prefer save_learning_path_json: supply the entire draft as one valid JSON string in draftJson. For small drafts, save_learning_path accepts structured arguments. If nested modules are serialized as a string or a tool call fails to parse, switch to save_learning_path_json; do not retry hand-written XML/DSML tags. Never print tool-call tags or JSON code blocks in the conversation. If validation fails, correct the indicated field before retrying.",
     ].join("\n"),
   ];

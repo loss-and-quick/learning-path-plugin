@@ -118,6 +118,13 @@ test("Path Hub mounts every surface and disposes widgets, roadmap cards and list
     const uploads = uploadControls(container);
     assert.equal(uploads.sourcesLabel.textContent, "Use as Architect source…");
     assert.equal(uploads.workspaceLabel.textContent, "File in Workspace…");
+    for (const label of [uploads.sourcesLabel, uploads.workspaceLabel]) {
+      assert.match(
+        label.title,
+        /Convert a PDF or text document/,
+        "each upload trigger explains its destination on hover",
+      );
+    }
     assert.equal(
       fixture.all("mountButton").filter((button) => button.props.label === "Use as Architect source…" ||
         button.props.label === "File in Workspace…").length,

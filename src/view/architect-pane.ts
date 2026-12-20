@@ -176,6 +176,7 @@ export function createArchitectPane(
   const sourcesPicker = filePicker(
     "Use as Architect source…",
     "Use a PDF or UTF-8 text file as an Architect source",
+    "Convert a PDF or text document and attach it to this Architect conversation, so the Architect can read it while designing or refining the path",
   );
   const workspacePicker = filePicker(
     "File in Workspace…",

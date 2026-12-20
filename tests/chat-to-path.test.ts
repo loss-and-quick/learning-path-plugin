@@ -4,6 +4,7 @@ import type { PluginActionContext } from "learnharness-plugin-api";
 import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP } from "../src/chat-to-path.ts";
 import { registerSessionActions } from "../src/session-actions.ts";
 import { clearPathHubTarget, consumePathHubTarget, requestPathHubDraft } from "../src/session-navigation.ts";
+import type { UploadedSourceReference } from "../src/domain.ts";
 import type { ChatPathPreview } from "../src/session-types.ts";
 import { EVENT_ARCHITECT_CHANGED } from "../src/topics.ts";
 import { mountPathHub } from "../src/view/path-hub.ts";
@@ -148,11 +149,11 @@ test("chat-origin tools stage only; follow-up and an explicit approval of the di
     assert.equal(record.definitionId, CHAT_PATH_ARCHITECT_ID);
     const pathTools = backend.definitions.get(record.definitionId)?.tools ?? [];
     assert.match(backend.definitions.get(record.definitionId)!.instructions, /first reply/);
-    const stage = async (suffix: "" | "_json", toolCallId: string) => {
+    const stage = async (suffix: "" | "_json", toolCallId: string, candidate = proposal) => {
       const name = `save_learning_path${suffix}`;
-      const tool = pathTools.find((candidate) => candidate.name === name)!;
+      const tool = pathTools.find((entry) => entry.name === name)!;
       assert.ok(tool.execute);
-      const result = await tool.execute(toolCallId, suffix ? { draftJson: JSON.stringify(proposal) } : proposal, backend.controller.signal);
+      const result = await tool.execute(toolCallId, suffix ? { draftJson: JSON.stringify(candidate) } : candidate, backend.controller.signal);
       assert.ok(!result.isError);
       record.messages.push({ role: "toolResult", toolName: name, toolCallId, isError: false, ...result, timestamp: Date.now() });
       record.status = "idle";
@@ -161,12 +162,27 @@ test("chat-origin tools stage only; follow-up and an explicit approval of the di
       assert.deepEqual(await paths(), []);
     };
     await stage("", "too-early");
+    const source = await backend.call<{ reference: UploadedSourceReference }>("sources.save", {
+      name: "unattached.md",
+      markdown: "Unattached source text.",
+    });
+    const scopedProposal = { ...proposal, sourceSpine: { mode: "uploaded" as const, sources: [source.reference] } };
+    const sourceTool = pathTools.find((entry) => entry.name === "save_learning_path")!;
+    const unattached = await sourceTool.execute!("unattached-source", scopedProposal, backend.controller.signal);
+    assert.equal(unattached.isError, true);
+    const content = unattached.content[0];
+    assert.match(content && content.type === "text" ? content.text : "", /not attached to this Architect conversation/);
+    await backend.call("sources.save", {
+      name: "unattached.md",
+      markdown: "Unattached source text.",
+      conversationId: record.id,
+    });
     await assert.rejects(backend.call("architect.approveChatPath", { id: record.id, toolCallId: "too-early" }), /No current/);
     assert.match(fixture.root.textContent ?? "", new RegExp(CHAT_PATH_FOLLOW_UP.slice(0, 30), "i"));
     composer().onChange("I would like to study linear algebra next.");
     composer().onSend();
     await fixture.flush();
-    await stage("_json", "displayed-proposal");
+    await stage("_json", "displayed-proposal", scopedProposal);
     assert.match(fixture.root.textContent ?? "", /Review proposed path: Linear algebra from canon/);
     await assert.rejects(backend.call("architect.approveChatPath", { id: record.id, toolCallId: "too-early" }), /No current/);
     const save = fixture.findLast("mountButton", (entry) => !entry.disposed && entry.props.label === "Approve and Save Path");

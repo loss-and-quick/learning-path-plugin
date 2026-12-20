@@ -473,12 +473,19 @@ function pathRevision(path: LearningPath): string {
   return createHash("sha256").update(JSON.stringify(path)).digest("hex");
 }
 
-function assertUploadedSources(store: LearningPathStore, path: LearningPath): void {
+function assertUploadedSources(store: LearningPathStore, path: LearningPath, chatId: string | null = null): void {
+  const readable = chatId === null ? null : readableSourceIdsForChat(store, chatId);
   for (const source of uploadedSources(path)) {
     if (store.readSource(source.sourceId) === null) {
       throw new DraftError(
         `Source spine references uploaded source "${source.sourceId}" (${source.name}), which is not stored. ` +
           "Call list_uploaded_sources and use a real sourceId.",
+      );
+    }
+    if (readable !== null && !readable.has(source.sourceId)) {
+      throw new DraftError(
+        `Source spine references uploaded source "${source.sourceId}" (${source.name}), which is not attached to this Architect conversation. ` +
+          "Call list_uploaded_sources and use a listed sourceId.",
       );
     }
   }
@@ -492,7 +499,7 @@ export function approveChatPathProposal(store: LearningPathStore, chatId: string
   }
   const now = new Date().toISOString();
   const path = parseLearningPath({ ...proposal.path, architectChatId: chatId, createdAt: existing?.createdAt ?? now, updatedAt: now });
-  assertUploadedSources(store, path);
+  assertUploadedSources(store, path, chatId);
   return store.savePath(path);
 }
 
@@ -531,7 +538,8 @@ function saveLearningPathTool(
     ...(jsonInput ? {} : { prepareArguments: (args: unknown) => normalizeDraftArguments(args) as never }),
     execute: async (_toolCallId, rawParams, signal) => {
       assertLive(ctx, signal);
-      const chatId = requiresApproval ? null : options.activeChatId();
+      const activeChatId = options.activeChatId();
+      const chatId = requiresApproval ? null : activeChatId;
       if (!requiresApproval && !chatId) {
         return errorResult(
           "No active Architect conversation. Open or create an Architect conversation before saving a path.",

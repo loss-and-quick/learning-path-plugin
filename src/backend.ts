@@ -1466,6 +1466,9 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
       }
     }
     debug("architect.create.request", { requestId });
+    if (runningArchitectConversation()) {
+      throw new Error("An Architect conversation is still running. Stop it or wait before starting another one.");
+    }
     const model = await resolveModel(value.model);
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     ensureRegistered(model);
@@ -1535,16 +1538,14 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     if (text.trim().length === 0) throw new Error("text must not be blank.");
     const requestId = readRequestId(value.requestId);
     const sourceIds = readSourceIds(value.sourceIds);
+    const existing = ctx.agents.get(id);
     const running = runningArchitectConversation();
     if (running !== null && running !== id) {
       throw new Error(
         `Architect conversation "${running}" is still running. Wait for it to finish or stop it before sending to another conversation.`,
       );
     }
-    const existing = ctx.agents.get(id);
-    if (sourceIds.length > 0) {
-      store.attachConversationSources(id, sourceIds);
-    }
+    if (sourceIds.length > 0) store.attachConversationSources(id, sourceIds);
     if (running === null) {
       if (existing.definitionId === ARCHITECT_DEFINITION_ID) activeChatId = id;
       else activeChatPathId = id;

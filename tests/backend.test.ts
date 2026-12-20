@@ -15,7 +15,7 @@ import {
   DEFAULT_SOURCE_CHUNK_CHARS,
   MAX_SOURCE_CHUNK_CHARS,
 } from "../src/architect-agent.ts";
-import { ARCHITECT_FILE, SOURCES_DIRECTORY } from "../src/store.ts";
+import { ARCHITECT_FILE, SOURCES_DIRECTORY, openLearningPathStore } from "../src/store.ts";
 import { AT, makePath, rawPath } from "./fixtures.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { PluginAgentTool } from "learnharness-plugin-api";
@@ -287,22 +287,20 @@ test("uploaded sources are scoped to their Architect draft/conversation and neve
   // conversationSources entry still exposes its spine sources when refining.
   const chatLegacy = await createConversation(h);
   const legacySource = await saveSource(h, "legacy-book.md", "# Legacy Book");
-  const legacySaved = await h.runTool<ToolResult>("save_learning_path", {
+  const legacyRejected = await h.runTool<ToolResult>("save_learning_path", {
     ...rawPath(),
     id: "path-legacy-uploaded",
     sourceSpine: { mode: "uploaded", sources: [legacySource.reference] },
   });
-  assert.equal(legacySaved.isError, undefined);
+  assert.equal(legacyRejected.isError, true);
+  assert.match(legacyRejected.details.error, /unavailable to this Architect conversation/);
   const legacyListed = await h.runTool<ToolResult>("list_uploaded_sources", {});
-  assert.deepEqual(
-    (legacyListed.details.sources as { sourceId: string }[]).map((source) => source.sourceId),
-    [legacySource.reference.sourceId],
-  );
+  assert.deepEqual(legacyListed.details.sources, []);
   assert.deepEqual(
     (await h.call<{ sources: { sourceId: string }[] }>("architect.get", { id: chatLegacy })).sources.map(
       (source) => source.sourceId,
     ),
-    [legacySource.reference.sourceId],
+    [],
   );
 
   // Invalid or unknown sourceIds are refused before creating a conversation.
@@ -374,9 +372,9 @@ test("save_learning_path validates, links the conversation and preserves identit
   };
   const ghost = await h.runTool<ToolResult>("save_learning_path", ghostSource);
   assert.equal(ghost.isError, true);
-  assert.match(ghost.details.error, /not stored/);
+  assert.match(ghost.details.error, /unavailable to this Architect conversation/);
 
-  const savedSource = await saveSource(h, "real.md", "# Real source");
+  const savedSource = await saveSource(h, "real.md", "# Real source", chatId);
   const uploadedPath = {
     ...ghostSource,
     id: "path-uploaded",
@@ -556,6 +554,41 @@ test("refinement reads ids back, preserves learner state and path preferences", 
   assert.match(truncated.details.error, /get_learning_path/);
 });
 
+test("Architect saves accept only conversation-scoped uploads and legacy own-path sources", async (t) => {
+  const h = host(t);
+  const chatA = await createConversation(h);
+  const sourceA = await saveSource(h, "a-source.md", "# A source", chatA);
+  const chatB = (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
+  const sourceB = await saveSource(h, "b-source.md", "# B source", chatB);
+
+  await h.call("architect.send", { id: chatA, text: "Continue A", requestId: "send-a" });
+  const draft = { ...rawPath(), id: "path-a-upload", sourceSpine: { mode: "uploaded", sources: [sourceA.reference] } };
+  const accepted = await h.runTool<ToolResult>("save_learning_path", draft);
+  assert.equal(accepted.isError, undefined, accepted.details?.error);
+
+  const crossConversation = await h.runTool<ToolResult>("save_learning_path", {
+    ...draft,
+    id: "path-a-claims-b-upload",
+    sourceSpine: { mode: "uploaded", sources: [sourceB.reference] },
+  });
+  assert.equal(crossConversation.isError, true);
+  assert.match(crossConversation.details.error, /unavailable to this Architect conversation/);
+  assert.doesNotMatch(crossConversation.details.error, /b-source|# B source/);
+  assert.equal((await h.call<{ path: unknown }>("paths.get", { id: "path-a-claims-b-upload" })).path, null);
+
+  await h.call("architect.detachSource", { id: chatA, sourceId: sourceA.reference.sourceId });
+  const legacySaved = await h.runTool<ToolResult>("save_learning_path", {
+    ...draft,
+    id: "path-a-upload",
+    title: "Legacy own path refined",
+    sourceSpine: { mode: "uploaded", sources: [sourceA.reference] },
+  });
+  assert.equal(legacySaved.isError, undefined, legacySaved.details?.error);
+
+  await h.call("architect.abort", { id: chatA });
+  await h.call("architect.abort", { id: chatB });
+});
+
 test("switching the shared Architect model is refused while a conversation is running", async (t) => {
   const h = host(t);
   const chatId = await createConversation(h);
@@ -626,6 +659,50 @@ test("save_learning_path refuses to run without an active conversation", async (
   assert.equal(result.isError, true);
   assert.match(result.details.error, /No active Architect conversation/);
   assert.equal(second.ctx.signal.aborted, false);
+});
+
+test("Architect saves cannot take over another conversation's path", async (t) => {
+  const h = host(t);
+  const owner = await createConversation(h);
+  const path = { ...rawPath(), id: "owned-by-first" };
+  const saved = await h.runTool<ToolResult>("save_learning_path", path);
+  assert.equal(saved.isError, undefined);
+  const other = (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
+  await h.call("architect.send", { id: other, text: "Continue other", requestId: "takeover-run" });
+  const takeover = await h.runTool<ToolResult>("save_learning_path", {
+    ...path,
+    title: "Unauthorized rename",
+    sourceSpine: { mode: "canonical", references: [{ title: "A reference", kind: "textbook" }] },
+  });
+  assert.equal(takeover.isError, true);
+  assert.match(takeover.details.error, /belongs to another Architect conversation/);
+  const after = await h.call<{ path: { title: string; architectChatId: string } }>("paths.get", { id: path.id });
+  assert.equal(after.path.title, path.title);
+  assert.equal(after.path.architectChatId, owner);
+  await h.call("architect.abort", { id: other });
+});
+
+test("Architect sends are single-flight across conversations and resume after completion or abort", async (t) => {
+  const h = host(t);
+  const first = await createConversation(h);
+  const second = (await h.call<{ conversation: { id: string } }>("architect.create")).conversation.id;
+  await h.call("architect.send", { id: first, text: "First run", requestId: "single-flight-1" });
+  await assert.rejects(
+    h.call("architect.send", { id: second, text: "Second run", requestId: "single-flight-2" }),
+    /is still running.*before sending to another conversation/,
+  );
+  await assert.rejects(
+    h.call("architect.send", { id: first, text: "Still busy", requestId: "single-flight-3" }),
+    /busy/,
+  );
+  await h.call("architect.abort", { id: first });
+  const afterAbort = await h.call<{ conversation: { status: string } }>("architect.send", {
+    id: second, text: "After abort", requestId: "single-flight-4",
+  });
+  assert.equal(afterAbort.conversation.status, "running");
+  await h.call("architect.abort", { id: second });
+  await h.call("architect.send", { id: first, text: "After second abort", requestId: "single-flight-5" });
+  assert.equal(h.records.get(first)?.status, "running");
 });
 
 test("request IDs make create and send retries safe and abort is idempotent", async (t) => {

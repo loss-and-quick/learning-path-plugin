@@ -131,8 +131,8 @@ export function conversationScopedSources(
 
 /** Source ids readable by one Architect conversation: its attached/spine
  * sources plus node-linked workspace source items on paths it owns. */
-function readableSourceIdsForChat(store: LearningPathStore, chatId: string | null): Set<string> {
-  const allowed = new Set(conversationScopedSources(store, chatId).map((source) => source.sourceId));
+export function readableSourceIdsForChat(store: LearningPathStore, chatId: string | null): Set<string> {
+  const allowed = new Set(conversationScopedSources(store, chatId).map((source) => source.sourceId.toLowerCase()));
   if (!chatId) return allowed;
   for (const path of store.paths()) {
     if (path.architectChatId !== chatId) continue;
@@ -497,8 +497,6 @@ function saveLearningPathTool(
       architectChatId: { type: "string", description: "Optional legacy field; the server links the active conversation." },
       artifactDefault: { type: "string", enum: ARTIFACT_TYPES },
     }, ["title", "goal", "sourceSpine", "modules"]),
-    // Runs before schema validation, so string-encoded nested values are healed
-    // instead of failing validation before `execute` can explain anything.
     ...(jsonInput ? {} : { prepareArguments: (args: unknown) => normalizeDraftArguments(args) as never }),
     execute: async (_toolCallId, rawParams, signal) => {
       assertLive(ctx, signal);
@@ -521,18 +519,27 @@ function saveLearningPathTool(
             return errorResult("draftJson must contain one valid JSON object (no code fences or tool-call tags).");
           }
         }
-        // The same healing as prepareArguments: a `{ path }` wrapper or string-encoded nesting.
         args = readObject(normalizeDraftArguments(args));
         const existing = typeof args.id === "string" ? options.store.path(args.id) : null;
+        if (existing && existing.architectChatId !== chatId) {
+          return errorResult("This learning path belongs to another Architect conversation and cannot be updated here.");
+        }
         const candidate = completeDraft(args, existing, chatId);
         const now = new Date().toISOString();
-        // The store, not the model, owns identity and modification time.
         candidate.createdAt = existing?.createdAt ?? candidate.createdAt ?? now;
         candidate.updatedAt = now;
         candidate.architectChatId = chatId;
         parsed = parseLearningPath(candidate);
-        for (const source of uploadedSources(parsed)) {
-          if (options.store.readSource(source.sourceId) === null) {
+        const pathSources = uploadedSources(parsed);
+        const allowedSourceIds = pathSources.length === 0
+          ? new Set<string>()
+          : readableSourceIdsForChat(options.store, chatId);
+        for (const source of pathSources) {
+          const sourceId = source.sourceId.toLowerCase();
+          if (!allowedSourceIds.has(sourceId)) {
+            return errorResult("Source spine references an uploaded source unavailable to this Architect conversation.");
+          }
+          if (options.store.readSource(sourceId) === null) {
             return errorResult(
               `Source spine references uploaded source "${source.sourceId}" (${source.name}), which is not stored. ` +
                 "Call list_uploaded_sources and use a real sourceId.",
@@ -566,7 +573,6 @@ function saveLearningPathTool(
           nodes,
           updatedAt: saved.updatedAt,
         },
-        // The outline carries the server-generated ids the Architect needs to refine later.
         `${created ? "Created" : "Updated"} learning path "${saved.title}" (${saved.id}) with ` +
           `${saved.modules.length} module(s) and ${nodes} node(s). Outline with ids: ` +
           JSON.stringify({

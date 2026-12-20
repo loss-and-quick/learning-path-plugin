@@ -423,6 +423,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
   // applied once no Architect conversation is running.
   let pendingModel: ArchitectModelConfig | null = null;
   let activeChatId: string | null = null;
+  let architectRunReservation: string | null = null;
   let disposed = false;
 
   const emit = (topic: string, data: unknown): void => {
@@ -491,16 +492,11 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
   // Architect conversation shares one model. Re-registering cancels active runs,
   // so a model switch is refused while any Architect conversation is running.
   const runningArchitectConversation = (): string | null => {
-    try {
-      return (
-        ctx.agents
-          .list()
-          .find((record) => record.definitionId === ARCHITECT_DEFINITION_ID && record.status === "running")
-          ?.id ?? null
-      );
-    } catch {
-      return null;
-    }
+    if (architectRunReservation !== null) return architectRunReservation;
+    return ctx.agents
+      .list()
+      .find((record) => record.definitionId === ARCHITECT_DEFINITION_ID && record.status === "running")
+      ?.id ?? null;
   };
 
   const ensureRegistered = (model: ArchitectModelConfig): void => {
@@ -547,6 +543,9 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     if (watchers.has(id)) return;
     const onChange = (snapshot: PluginAgentSnapshot): void => {
       latestSnapshots.set(id, snapshot);
+      if (snapshot.status !== "running" && architectRunReservation === id) {
+        architectRunReservation = null;
+      }
       // Transition updates are immediate; stream updates are sampled so the view
       // can fetch evolving reasoning/text without a request per token. The view
       // reads those ticks through architect.progress, which omits the history.
@@ -1409,7 +1408,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     debug("architect.create.model", { provider: model.provider, id: model.id });
     const conversation = ctx.agents.create(ARCHITECT_DEFINITION_ID);
     if (sourceIds.length > 0) store.attachConversationSources(conversation.id, sourceIds);
-    activeChatId = conversation.id;
+    if (runningArchitectConversation() === null) activeChatId = conversation.id;
     watch(conversation.id);
     if (requestId) {
       createRequests.set(requestId, conversation.id);
@@ -1464,14 +1463,28 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     if (text.trim().length === 0) throw new Error("text must not be blank.");
     const requestId = readRequestId(value.requestId);
     const sourceIds = readSourceIds(value.sourceIds);
+    const running = runningArchitectConversation();
+    if (running !== null && running !== id) {
+      throw new Error(
+        `Architect conversation "${running}" is still running. Wait for it to finish or stop it before sending to another conversation.`,
+      );
+    }
     if (sourceIds.length > 0) {
       ctx.agents.get(id);
       store.attachConversationSources(id, sourceIds);
     }
     activeChatId = id;
+    if (running === null) architectRunReservation = id;
     watch(id);
     debug("architect.send.request", { id, requestId, characters: text.length });
-    const conversation = await ctx.agents.send(id, text, { requestId, purpose: "user" });
+    let conversation: PluginAgentSnapshot;
+    try {
+      conversation = await ctx.agents.send(id, text, { requestId, purpose: "user" });
+    } catch (error) {
+      if (architectRunReservation === id) architectRunReservation = null;
+      throw error;
+    }
+    if (architectRunReservation === id && conversation.status !== "running") architectRunReservation = null;
     debug("architect.send.accepted", { id, status: conversation.status });
     emit(EVENT_ARCHITECT_CHANGED, {
       id: conversation.id,
@@ -1500,7 +1513,6 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     if (value.requestId !== undefined) readRequestId(value.requestId);
     ctx.agents.abort(id);
     const conversation = ctx.agents.get(id);
-    activeChatId = id;
     watch(id);
     emit(EVENT_ARCHITECT_CHANGED, {
       id,

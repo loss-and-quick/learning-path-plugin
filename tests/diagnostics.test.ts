@@ -464,11 +464,11 @@ test("path deletion removes only plugin records and orphaned uploads", async (t)
     kind: "teach",
   };
   const h = host(t, { dataDirectory: directory, chats: [chat] });
-  await createConversation(h);
+  const architectChatId = await createConversation(h);
 
   const savedSource = await h.call<{
     reference: { sourceId: string; name: string; uploadedAt: string; byteSize?: number; sha256?: string };
-  }>("sources.save", { name: "sigma-algebra.md", markdown: "# Sigma algebra\n\nA source." });
+  }>("sources.save", { name: "sigma-algebra.md", markdown: "# Sigma algebra\n\nA source.", conversationId: architectChatId });
   const source = savedSource.reference;
   const sourceFile = path.join(directory, SOURCES_DIRECTORY, `${source.sourceId}.md`);
   assert.ok(fs.existsSync(sourceFile));
@@ -521,13 +521,18 @@ test("path deletion removes only plugin records and orphaned uploads", async (t)
 test("path deletion counts workspace filings as source references", async (t) => {
   const directory = temporaryDirectory(t);
   const h = host(t, { dataDirectory: directory });
-  await createConversation(h);
+  const architectChatId = await createConversation(h);
   const workspacePath = makePath();
   await savePath(h, workspacePath);
   const { reference, item } = await h.call<{
     reference: { sourceId: string; name: string; uploadedAt: string };
     item: { id: string };
   }>("workspace.saveSource", { pathId: workspacePath.id, name: "Shared.md", markdown: "Shared content" });
+  await h.call("sources.save", {
+    name: "Shared.md",
+    markdown: "Shared content",
+    conversationId: architectChatId,
+  });
   const spinePath = uploadedPath("path-source-spine", { ...reference, sourceId: reference.sourceId.toUpperCase() });
   await savePath(h, spinePath);
 

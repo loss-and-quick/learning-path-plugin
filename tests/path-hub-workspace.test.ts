@@ -928,6 +928,58 @@ test("Select from computer files a picked document through the same filing dialo
   }
 });
 
+test("companion import truncates captions, skips capacity for filed sources, and cancels after the in-flight save", async () => {
+  const path = makePath();
+  const sourceItem = makeItem({ kind: "source", sourceId: "source-existing", title: "Existing", links: [] });
+  const fixture = createViewFixture({
+    paths: [path],
+    settings: { artifactDefaults: {}, companionAttachmentImportEnabled: true },
+    workspaceItems: [{ item: sourceItem, content: null }, ...Array.from({ length: 299 }, (_, index) => ({
+      item: makeItem({ id: `3f2504e0-4f89-11d3-9a0c-0305e82c${String(index).padStart(4, "0")}`, title: `Filler ${index}`, links: [] }), content: "body",
+    }))],
+  });
+  const saveCalls: Array<{ caption?: string; title?: string }> = [];
+  let finishFirst!: () => void;
+  const originalCall = fixture.context.call.bind(fixture.context);
+  fixture.context.call = ((name: string, input?: unknown) => {
+    if (name === "workspace.saveSource") {
+      saveCalls.push(input as { caption?: string; title?: string });
+      if (saveCalls.length === 1) return new Promise((resolve) => { finishFirst = () => resolve({ alreadyFiled: false } as never); });
+      return Promise.resolve({ alreadyFiled: true, linkAdded: true });
+    }
+    return originalCall(name, input);
+  }) as typeof fixture.context.call;
+  try {
+    await mounted(fixture);
+    await fixture.flush();
+    await fixture.flush();
+    selectRoadmapCard(fixture.root, "n-skill");
+    await openLedgerTab(fixture);
+    const importButton = nativeButtonIn(workspaceBody(fixture.root), "Import package…");
+    importButton.click();
+    const input = workspaceBody(fixture.root).querySelector<HTMLInputElement>('input[aria-label="Select a companion attachment package"]')!;
+    const packageFile = new File([JSON.stringify({ format: "learning-path.attachments", version: 1, producer: { id: "companion", label: "Companion" }, target: { pathId: path.id, nodeId: "n-skill" }, entries: [
+      { id: "entry-1", title: "Existing source", markdown: "# duplicate", source: { url: `https://example.test/${"u".repeat(1975)}` }, attribution: { credit: "Credit", license: "License" } },
+      { id: "entry-2", title: "Second", markdown: "# second" },
+    ] })], "package.json", { type: "application/json" });
+    Object.defineProperty(input, "files", { configurable: true, value: [packageFile] });
+    fire(input, "change");
+    await fixture.flush();
+    const dialog = fixture.all("openDialog").at(-1)!;
+    const attach = fixture.all("mountButton").findLast((item) => item.props.label === "Attach 2 items")!;
+    const attaching = attach.props.onClick();
+    await fixture.flush();
+    assert.equal(saveCalls.length, 1);
+    assert.ok((saveCalls[0]?.caption?.length ?? Infinity) <= 2000);
+    nativeButtonIn(dialog.container, "Cancel").click();
+    finishFirst();
+    await attaching;
+    assert.equal(saveCalls.length, 1, "cancel stops subsequent package writes");
+  } finally {
+    fixture.restore();
+  }
+});
+
 test("the ledger is the floating window's second tab: same window, same Expand, long note reads whole", async () => {
   const path = makePath();
   const longBody = `# Long note\n\n${"paragraph of the learner's own writing.\n\n".repeat(40)}`;

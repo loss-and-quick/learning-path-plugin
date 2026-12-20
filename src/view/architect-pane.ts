@@ -30,6 +30,13 @@ import type {
 } from "learnharness-plugin-api";
 import { buildNodePicker, DOCUMENT_LINK_REL, UPLOAD_ACCEPT_TYPES } from "./workspace-pane.ts";
 
+export interface ArchitectDraft {
+  text: string;
+  sources: readonly AttachedSource[];
+  newDraft: boolean;
+  chatHandoff: boolean;
+}
+
 export interface ArchitectPane {
   readonly element: HTMLElement;
   /** Open a fresh draft so the learner can choose a model before the first send. */
@@ -44,6 +51,8 @@ export interface ArchitectPane {
   setConversation(snapshot: PluginAgentSnapshot | null): void;
   /** Open a conversation if needed, then send a plugin-authored prompt. */
   discuss(text: string): Promise<void>;
+  snapshotDraft(): ArchitectDraft;
+  restoreDraft(snapshot: ArchitectDraft): void;
   conversationId(): string | null;
   /** Whether the user has explicitly opened a fresh unsent draft. */
   isNewDraft(): boolean;
@@ -1049,6 +1058,16 @@ export function createArchitectPane(
     refresh,
     setConversation,
     discuss,
+    snapshotDraft: () => ({ text: draft, sources: attachedSources.map((source) => ({ ...source })), newDraft, chatHandoff: chatHandoffDraft }),
+    restoreDraft(snapshot) {
+      draft = snapshot.text;
+      if (!conversation) {
+        newDraft = snapshot.newDraft;
+        chatHandoffDraft = snapshot.chatHandoff;
+        setAttachedSources(snapshot.sources);
+      }
+      updateComposer();
+    },
     conversationId: () => conversation?.id ?? null,
     isNewDraft: () => newDraft,
     uploadFile,

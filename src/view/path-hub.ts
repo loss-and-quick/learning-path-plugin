@@ -34,6 +34,7 @@ import {
 import { EVENT_ARCHITECT_CHANGED, EVENT_PATHS_CHANGED, EVENT_SETTINGS_CHANGED, EVENT_WORKSPACE_CHANGED } from "../topics.ts";
 import type { ArchitectChangedNotification, PathChangedNotification } from "../topics.ts";
 import { createArchitectPane } from "./architect-pane.ts";
+import type { ArchitectDraft } from "./architect-pane.ts";
 import { createPathsOverview } from "./paths-overview.ts";
 import { createNodeInspector } from "./node-inspector.ts";
 import type { NodeInspectorChange } from "./node-inspector.ts";
@@ -132,6 +133,7 @@ export interface ArchitectRestoreState {
   conversationId: string | null;
   architectOpen: boolean;
   selectedPathId: string | null;
+  draft?: ArchitectDraft;
 }
 
 export interface PathHubOptions {
@@ -156,7 +158,7 @@ export function mountPathHub(
     architectOpen: false,
     selectedPathId: null,
   };
-  let restorationPending = restoreState.hasSnapshot;
+  let restorationPending = true;
   const coldStart = !restoreState.hasSnapshot;
   const root = element(document, "div", "lp-hub");
   container.append(root);
@@ -302,11 +304,15 @@ export function mountPathHub(
   /** Path whose Architect conversation was last opened automatically. Background
    * refreshes for the same path never switch away from the conversation in view. */
   let autoLoadedPathId: string | null = null;
+  let appliedMountState = false;
+  let composerDraftRestored = false;
+
   /** A path the Architect just created; selected if the pane shows its conversation. */
   let createdPathId: string | null = null;
   let loadToken = 0;
   let disposed = false;
   let startingSession = false;
+  const mutationSequences = new Map<string, number>();
   /** Badge handles owned by the current roadmap render; cleared per render. */
   let cardHandles: DisposableHandle[] = [];
   const chatStatuses = new Map<string, SessionStatus>();
@@ -393,10 +399,12 @@ export function mountPathHub(
   const live = (token: number): boolean => !disposed && !signal.aborted && token === loadToken;
 
   function syncRestoreState(): void {
-    if (!options.architectRestore || restorationPending) return;
+    if (!options.architectRestore || restorationPending || !appliedMountState) return;
     restoreState.conversationId = pane.conversationId();
     restoreState.architectOpen = architectOpen;
     restoreState.selectedPathId = selectedPathId;
+    restoreState.draft = pane.snapshotDraft();
+    restoreState.hasSnapshot = true;
   }
 
   function beginInteraction(): void {
@@ -1052,9 +1060,9 @@ export function mountPathHub(
           renderHeader();
         }
       }
-      if (restorationPending && live(token)) {
-        restorationPending = false;
-        syncRestoreState();
+      if (restorationPending && live(token) && restoreState.draft && !composerDraftRestored) {
+        pane.restoreDraft(restoreState.draft);
+        composerDraftRestored = true;
       }
 
       if (architectDraft !== undefined) {
@@ -1075,6 +1083,12 @@ export function mountPathHub(
             renderHeader();
           }
         }
+      }
+
+      if (live(token)) {
+        restorationPending = false;
+        appliedMountState = true;
+        syncRestoreState();
       }
 
       // Background refreshes sync the pane to the selected path's
@@ -1136,8 +1150,10 @@ export function mountPathHub(
   ): Promise<void> {
     const pathId = path?.id;
     const nodeId = selectedNodeId;
-    const isCurrent = () => !disposed && !signal.aborted && selectedPathId === pathId;
-    if (!pathId || !nodeId || !isCurrent()) return;
+    if (!pathId || !nodeId || disposed || signal.aborted) return;
+    const sequence = (mutationSequences.get(pathId) ?? 0) + 1;
+    mutationSequences.set(pathId, sequence);
+    const isCurrent = () => !disposed && !signal.aborted && selectedPathId === pathId && mutationSequences.get(pathId) === sequence;
     try {
       const result = await ctx.call<{ path: LearningPath; insertedNode?: PathNode | null }>(
         operation, { ...input, pathId, nodeId },
@@ -1616,9 +1632,7 @@ export function mountPathHub(
 
   const onAbort = (): void => {
     if (disposed) return;
-    restorationPending = false;
     syncRestoreState();
-    if (options.architectRestore) options.architectRestore.hasSnapshot = true;
     disposed = true;
     loadToken += 1;
     offNotification();

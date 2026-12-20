@@ -646,7 +646,7 @@ export function createWorkspacePane(
       entry.attribution?.credit,
       entry.attribution?.license,
     ].filter((part): part is string => Boolean(part));
-    return parts.length === 0 ? undefined : `Source: ${parts.join(" · ")}`;
+    return parts.length === 0 ? undefined : `Source: ${parts.join(" · ")}`.slice(0, 2000);
   }
 
   function openAttachmentPackagePreview(pkg: CompanionAttachmentPackage): void {
@@ -693,15 +693,16 @@ export function createWorkspacePane(
           onClick: async () => {
             const selected = pkg.entries.filter((_entry, index) => rows[index]!.input.checked);
             if (selected.length === 0) { warning.textContent = "Select at least one entry."; return; }
-            if ((lastWorkspace?.items.length ?? 0) + selected.length > 300) { warning.textContent = "This workspace can contain at most 300 items."; return; }
             confirm.update({ disabled: true, label: "Attaching…" });
             let attached = 0; let already = 0; let linked = 0; const failed: string[] = [];
             for (const entry of selected) {
+              if (contentSignal.aborted || signal.aborted || disposed) return;
               try {
                 const result = await options.saveSource({ name: entry.title, title: entry.title, markdown: entry.markdown, caption: packageCaption(entry), links: [{ to: pkg.target.nodeId, rel: DOCUMENT_LINK_REL }] });
                 if (result?.alreadyFiled) { already += 1; if (result.linkAdded) linked += 1; } else attached += 1;
               } catch (error) { failed.push(`${entry.title}: ${describeError(error)}`); }
             }
+            if (contentSignal.aborted || signal.aborted || disposed) return;
             if (failed.length > 0) warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}; failed ${failed.length}: ${failed.join("; ")}`;
             else warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}.`;
             confirm.update({ disabled: false, label: "Done" });

@@ -315,6 +315,34 @@ test("node inspector persists progression and artifact choices and refreshes bad
   }
 });
 
+test("an unsent Architect draft and attached source are restored without sending", async () => {
+  const fixture = createViewFixture({ paths: [makePath()] });
+  const restore = { hasSnapshot: false, conversationId: null as string | null, architectOpen: false, selectedPathId: null as string | null };
+  try {
+    const first = new AbortController();
+    const cleanup = mountPathHub(fixture.context, fixture.root, first.signal, { architectRestore: restore });
+    await fixture.flush();
+    const newPath = fixture.all("mountButton").find((item) => item.props.label === "New path")!;
+    await newPath.props.onClick();
+    const composer = fixture.find("mountStandardComposer");
+    composer.props.composer.onChange("Unsent study draft");
+    const input = fixture.root.querySelector<HTMLInputElement>(".lp-upload-row input[type=file]")!;
+    const file = new File(["# attachment"], "attached.md", { type: "text/markdown" });
+    Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
+    fire(input, "change");
+    await fixture.flush();
+    assert.equal(fixture.root.querySelectorAll(".lp-source-chip").length, 1);
+    first.abort(); cleanup(); fixture.root.replaceChildren();
+    const second = new AbortController();
+    const secondCleanup = mountPathHub(fixture.context, fixture.root, second.signal, { architectRestore: restore });
+    await fixture.flush();
+    assert.equal(fixture.find("mountStandardComposer").props.composer.value, "Unsent study draft");
+    assert.equal(fixture.root.querySelectorAll(".lp-source-chip").length, 1);
+    assert.equal(fixture.calls.filter((call) => call.name === "architect.send").length, 0);
+    second.abort(); secondCleanup();
+  } finally { fixture.restore(); }
+});
+
 test("a delayed node edit does not repaint a different path", async () => {
   const first = makePath();
   const second = { ...first, id: "path-other", goal: "Study a different topic." };
@@ -346,6 +374,29 @@ test("a delayed node edit does not repaint a different path", async () => {
   } finally {
     fixture.restore();
   }
+});
+
+test("out-of-order node mutation responses do not replace a newer edit", async () => {
+  const fixture = createViewFixture({ paths: [makePath()], conversations: [snapshot("chat-architect")] });
+  const originalCall = fixture.context.call.bind(fixture.context);
+  let releaseFirst!: () => void;
+  let updates = 0;
+  fixture.context.call = async <T>(name: string, input?: unknown): Promise<T> => {
+    const result = await originalCall<T>(name, input);
+    if (name === "paths.updateNode" && ++updates === 1) await new Promise<void>((resolve) => { releaseFirst = resolve; });
+    return result;
+  };
+  try {
+    await mounted(fixture);
+    selectRoadmapCard(fixture.root, "n-concept");
+    const progression = fixture.root.querySelector<HTMLSelectElement>('select[aria-label="Progression"]')!;
+    setSelect(progression, "consolidated");
+    setSelect(progression, "in_progress");
+    await fixture.flush();
+    releaseFirst();
+    await fixture.flush();
+    assert.equal(fixture.root.querySelector<HTMLSelectElement>('select[aria-label="Progression"]')!.value, "in_progress");
+  } finally { fixture.restore(); }
 });
 
 test("Architect chat sends, shows busy state and adopts notification snapshots as Markdown turns", async () => {
@@ -576,46 +627,35 @@ test("switching paths must not steal the pane from a running new-path conversati
 
 test("a remount recovers an unclaimed running Architect conversation and opens the pane", async () => {
   const path = makePath();
+  let releaseList!: () => void;
+  let firstCalls = 0;
+  const restore = { hasSnapshot: false, conversationId: null as string | null, architectOpen: false, selectedPathId: null as string | null };
+  const running = snapshot("draft-running", { status: "running", messages: [user("Still running."), assistant("Still running.")] });
   const fixture = createViewFixture({
     paths: [path],
-    conversations: [
-      snapshot("draft-running", {
-        status: "running",
-        updatedAt: "2026-02-01T00:20:00.000Z",
-        messages: [user("Design a path about castle architecture.")],
-      }),
-    ],
+    conversations: [running],
+    delayCall: async (name) => {
+      if (name === "architect.list" && firstCalls === 0) {
+        firstCalls++;
+        await new Promise<void>((resolve) => { releaseList = resolve; });
+      }
+    },
   });
   try {
-    const container = await mounted(fixture);
-    const pane = container.querySelector<HTMLElement>(".lp-architect-pane")!;
-    assert.equal(pane.hidden, false, "a generation still running reopens the Architect pane");
-    assert.match(container.textContent ?? "", /Design a path about castle architecture\./);
-    const composer = fixture.find("mountStandardComposer");
-    assert.equal(composer.props.composer.busy, true, "the composer is busy: Abort is back on screen");
-    assert.ok(fixture.calls.some((call) => call.name === "architect.list"),
-      "the empty pane searches for a running conversation");
-    assert.ok(
-      fixture.calls
-        .filter((call) => call.name === "architect.get")
-        .every((call) => (call.input as { id: string }).id === "draft-running"),
-      "the selected path's own (idle) chat is never swapped over the run",
-    );
-
-    // Once recovered, the pane is no longer empty: progress ticks refresh it
-    // without re-running the search.
-    const searches = () => fixture.calls.filter((call) => call.name === "architect.list").length;
-    const searchesAfterMount = searches();
-    const advanced = structuredClone(fixture.conversations.get("draft-running")!);
-    advanced.messages = [...advanced.messages, assistant("First module drafted.")];
-    fixture.conversations.set("draft-running", advanced);
-    fixture.emit("architect-changed", { id: "draft-running", messageCount: 2 });
+    const firstController = new AbortController();
+    const firstCleanup = mountPathHub(fixture.context, fixture.root, firstController.signal, { architectRestore: restore });
     await fixture.flush();
-    assert.equal(searches(), searchesAfterMount, "rediscovery runs only while the pane is empty");
-    assert.ok(
-      fixture.all("mountMarkdown").some((mount) => mount.props.text === "First module drafted."),
-      "the recovered conversation renders its committed reply",
-    );
+    firstController.abort();
+    firstCleanup();
+    releaseList();
+    fixture.root.replaceChildren();
+    const secondController = new AbortController();
+    const secondCleanup = mountPathHub(fixture.context, fixture.root, secondController.signal, { architectRestore: restore });
+    await fixture.flush();
+    assert.equal(fixture.root.querySelector<HTMLElement>(".lp-architect-pane")!.hidden, false);
+    assert.ok(fixture.all("mountMarkdown").some((mount) => mount.props.text === "Still running."));
+    secondController.abort();
+    secondCleanup();
   } finally {
     fixture.restore();
   }

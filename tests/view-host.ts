@@ -213,6 +213,7 @@ function renderTreeContent(record: MountRecord): void {
 export interface FixtureOptions {
   paths?: readonly LearningPath[];
   conversations?: readonly PluginAgentSnapshot[];
+  delayCall?: (name: string, input: unknown) => Promise<void>;
   nativeChats?: readonly NativeChatFixture[];
   settings?: PluginSettings;
   /** Initial workspace items for the first fixture path, content verbatim; a
@@ -450,6 +451,8 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
 
   function call<T>(name: string, input?: unknown): Promise<T> {
     calls.push({ name, input });
+    return (async () => {
+    if (options.delayCall) await options.delayCall(name, input);
     const value = (input ?? {}) as AnyProps;
     switch (name) {
       case "paths.list":
@@ -973,6 +976,7 @@ export function createViewFixture(options: FixtureOptions = {}): ViewFixture {
       default:
         return Promise.reject(new Error(`Unexpected operation: ${name}`));
     }
+    })();
   }
 
   const context = {

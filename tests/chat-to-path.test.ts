@@ -192,6 +192,19 @@ test("chat-origin tools stage only; follow-up and an explicit approval of the di
     assert.equal((await paths()).length, 1);
     assert.ok(result.path.modules.flatMap((module) => module.nodes).every((node) => node.progression === "unstarted" && node.childSessions.length === 0));
     assert.deepEqual(backend.chats.get(chat.id), chat);
+    const refined = { ...result.path, title: "Refined from the owning Teaching-chat handoff" };
+    const refinement = await sourceTool.execute!("refinement", refined, backend.controller.signal);
+    assert.equal(refinement.isError, undefined);
+    record.messages.push({ role: "toolResult", toolName: "save_learning_path", toolCallId: "refinement", isError: false, ...refinement, timestamp: Date.now() });
+    const approved = await backend.call<{ path: typeof proposal }>("architect.approveChatPath", { id: record.id, toolCallId: "refinement" });
+    assert.equal(approved.path.title, refined.title);
+    assert.equal(approved.path.architectChatId, record.id);
+    await backend.call("architect.abort", { id: record.id });
+  const foreign = await backend.call<{ conversation: { id: string } }>("architect.create");
+    const normalTool = backend.definitions.get("path-architect")!.tools!.find((entry) => entry.name === "save_learning_path")!;
+    const foreignResult = await normalTool.execute!("foreign", approved.path, backend.controller.signal);
+    assert.equal(foreignResult.isError, true);
+    assert.notEqual(foreign.conversation.id, record.id);
     unmount();
   } finally {
     clearPathHubTarget();

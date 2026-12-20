@@ -140,7 +140,7 @@ export function readableSourceIdsForChat(store: LearningPathStore, chatId: strin
     if (path.architectChatId !== chatId) continue;
     for (const item of store.workspace(path.id)?.items ?? []) {
       if (item.kind === "source" && item.sourceId && item.links.some((link) => link.to !== "space")) {
-        allowed.add(item.sourceId);
+        allowed.add(item.sourceId.toLowerCase());
       }
     }
   }
@@ -560,10 +560,11 @@ function saveLearningPathTool(
         }
         args = readObject(normalizeDraftArguments(args));
         const existing = typeof args.id === "string" ? options.store.path(args.id) : null;
-        if (existing && existing.architectChatId !== chatId) {
+        if (existing && existing.architectChatId !== activeChatId) {
           return errorResult("This learning path belongs to another Architect conversation and cannot be updated here.");
         }
-        const candidate = completeDraft(args, existing, chatId);
+        const candidateChatId = requiresApproval ? activeChatId : chatId;
+        const candidate = completeDraft(args, existing, candidateChatId);
         if (requiresApproval && Array.isArray(candidate.modules)) {
           // The model may propose structure, but never native links or learner state.
           const prior = new Map(existing?.modules.flatMap((module) => module.nodes.map((node) => [node.id, node] as const)));
@@ -582,12 +583,12 @@ function saveLearningPathTool(
         const now = new Date().toISOString();
         candidate.createdAt = existing?.createdAt ?? candidate.createdAt ?? now;
         candidate.updatedAt = now;
-        candidate.architectChatId = chatId;
+        candidate.architectChatId = requiresApproval ? null : chatId;
         parsed = parseLearningPath(candidate);
         const pathSources = uploadedSources(parsed);
         const allowedSourceIds = pathSources.length === 0
           ? new Set<string>()
-          : readableSourceIdsForChat(options.store, requiresApproval ? options.activeChatId() : chatId);
+          : readableSourceIdsForChat(options.store, requiresApproval ? activeChatId : chatId);
         for (const source of pathSources) {
           const sourceId = source.sourceId.toLowerCase();
           if (!allowedSourceIds.has(sourceId)) {

@@ -16,7 +16,7 @@ import {
   MAX_SOURCE_CHUNK_CHARS,
 } from "../src/architect-agent.ts";
 import { ARCHITECT_FILE, SOURCES_DIRECTORY, openLearningPathStore } from "../src/store.ts";
-import { AT, makePath, rawPath } from "./fixtures.ts";
+import { AT, makeItem, makePath, rawPath } from "./fixtures.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { PluginAgentTool } from "learnharness-plugin-api";
 import { createHost } from "./host.ts";
@@ -140,6 +140,22 @@ test("saving converted sources is bounded, hash-deduplicated and announced", asy
   await assert.rejects(h.call("sources.save", { name: "", markdown }), /name must not be blank/);
   await assert.rejects(h.call("sources.save", { name: "x.md", markdown: "   " }), /non-empty/);
   await assert.rejects(h.call("sources.save", { name: "x.md", markdown: 42 }), /markdown must be a string/);
+});
+
+test("Architect can read node-linked workspace sources whose UUIDs use uppercase", async (t) => {
+  const h = host(t);
+  const chatId = await createConversation(h);
+  const saved = await saveSource(h, "case.md", "Case-insensitive workspace source");
+  const path = { ...makePath(), architectChatId: chatId };
+  await h.runTool("save_learning_path", path);
+  const store = openLearningPathStore(h.dataDirectory);
+  store.saveWorkspaceItem(path.id, makeItem({ kind: "source", sourceId: saved.reference.sourceId.toUpperCase(), links: [{ to: "n-skill", rel: "grounds" }] }));
+  const { buildArchitectDefinition } = await import("../src/architect-agent.ts");
+  const definition = buildArchitectDefinition({ signal: h.controller.signal } as never, { provider: "test", id: "architect-model" }, { store, activeChatId: () => chatId });
+  const tool = definition.tools!.find((candidate) => candidate.name === "read_uploaded_source_chunk")!;
+  const result = await tool.execute!("read", { sourceId: saved.reference.sourceId.toUpperCase() }, h.controller.signal) as ToolResult;
+  assert.equal(result.isError, undefined);
+  assert.equal(result.details.text, "Case-insensitive workspace source");
 });
 
 test("read_uploaded_source_chunk streams bounded windows and never the whole book", async (t) => {

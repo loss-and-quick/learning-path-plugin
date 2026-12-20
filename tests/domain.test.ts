@@ -311,6 +311,7 @@ test("companion attachment packages validate bounded learner imports", () => {
     ignored: true,
   });
   assert.equal(valid.entries[0]?.title, "Title");
+  assert.equal(parseCompanionAttachmentPackage({ ...valid, entries: [{ ...valid.entries[0]!, markdown: "\n# body\n" }] }).entries[0]?.markdown, "\n# body\n");
   assert.throws(() => parseCompanionAttachmentPackage({ ...valid, version: 2 }), /newer package versions/);
   assert.throws(() => parseCompanionAttachmentPackage({ ...valid, format: "other" }), /format/);
   assert.throws(() => parseCompanionAttachmentPackage({ ...valid, target: { pathId: "path" } }), /nodeId/);

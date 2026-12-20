@@ -931,7 +931,8 @@ export function parseCompanionAttachmentPackage(
     if (seen.has(id)) fail(`${path}.id`, `duplicate value "${id}"`);
     seen.add(id);
     const title = readString(item.title, `${path}.title`, { max: 200 });
-    const markdown = readString(item.markdown, `${path}.markdown`, { max: MAX_COMPANION_ATTACHMENT_MARKDOWN_BYTES });
+    const markdown = item.markdown;
+    if (typeof markdown !== "string" || markdown.trim().length === 0) fail(`${path}.markdown`, "must be a non-blank string");
     if (new TextEncoder().encode(markdown).byteLength > MAX_COMPANION_ATTACHMENT_MARKDOWN_BYTES) {
       fail(`${path}.markdown`, `must be at most ${MAX_COMPANION_ATTACHMENT_MARKDOWN_BYTES} bytes`);
     }

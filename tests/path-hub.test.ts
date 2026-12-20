@@ -20,7 +20,13 @@ function assistant(text: string): PluginAgentSnapshot["messages"][number] {
   return {
     role: "assistant",
     content: [{ type: "text", text }],
-  } as unknown as PluginAgentSnapshot["messages"][number];
+    timestamp: Date.now(),
+    api: "openai-completions",
+    provider: "test",
+    model: "test",
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "stop",
+  };
 }
 
 function user(text: string): PluginAgentSnapshot["messages"][number] {
@@ -53,11 +59,10 @@ function uploadControls(root: HTMLElement): {
   return { sourcesLabel, sourcesInput, workspaceLabel, workspaceInput };
 }
 
-/** Deliver a picked file the way the host DOM does: through the input's
- * FileList and a change event. */
-function pickFile(input: HTMLInputElement, file: File | null): void {
+/** Deliver a picked file through one of the native file-input events. */
+function pickFile(input: HTMLInputElement, file: File | null, event = "change"): void {
   Object.defineProperty(input, "files", { configurable: true, value: { item: () => file } });
-  fire(input, "change");
+  fire(input, event);
 }
 
 /** A pointer event carrying the fields the bar's drag handler reads; the
@@ -465,7 +470,7 @@ test("Architect shows streamed reasoning and tool activity while a path is being
       { type: "thinking", thinking: "Map the chapter headings to the concepts." },
       { type: "toolCall", name: "read_uploaded_source_chunk", id: "call-1", arguments: {} },
       { type: "text", text: "Drafting the outline…" },
-    ] } as unknown as PluginAgentSnapshot["partial"];
+    ], api: "openai-completions", provider: "test", model: "test", timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" };
     fixture.conversations.set("chat-architect", progress);
     fixture.emit("architect-changed", { id: "chat-architect" });
     await fixture.flush();
@@ -770,7 +775,7 @@ test("streamed progress re-renders only the live turn, not the committed history
     const readsBefore = fullReads();
     for (const text of ["Draft…", "Draft, more…"]) {
       const progress = structuredClone(fixture.conversations.get("chat-architect")!);
-      progress.partial = { role: "assistant", content: [{ type: "text", text }] } as unknown as PluginAgentSnapshot["partial"];
+      progress.partial = { role: "assistant", content: [{ type: "text", text }], api: "openai-completions", provider: "test", model: "test", timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" };
       fixture.conversations.set("chat-architect", progress);
       fixture.emit("architect-changed", { id: "chat-architect", messageCount: 3, partial: true });
       await fixture.flush();
@@ -807,10 +812,10 @@ test("document upload surfaces conversion errors without saving and saves on suc
     fixture.toMarkdown = async () => {
       throw new Error("Only UTF-8 text or a valid PDF can be converted.");
     };
-    pickFile(input, file);
-    await fixture.flush();
-
+    pickFile(input, file, "input");
     const status = () => fixture.root.querySelector<HTMLElement>(".lp-upload-status")!;
+    assert.match(status().textContent ?? "", /Converting broken\.pdf/);
+    await fixture.flush();
     assert.equal(status().dataset.state, "error");
     assert.match(status().textContent ?? "", /Could not use broken\.pdf/);
     assert.match(status().textContent ?? "", /Only UTF-8 text or a valid PDF/);

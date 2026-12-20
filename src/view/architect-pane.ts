@@ -19,6 +19,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ArchitectProgress } from "../topics.ts";
 import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP, reviewableChatPath } from "../chat-to-path.ts";
 import { formatSourceAnchor } from "../domain.ts";
+import type { DisposableHandle } from "../session-types.ts";
 import type { LearningPath } from "../domain.ts";
 import type {
   PluginAgentSnapshot,
@@ -71,13 +72,6 @@ export interface AttachedSource {
   readonly name: string;
 }
 
-interface TextPart {
-  readonly type?: unknown;
-  readonly text?: unknown;
-  readonly thinking?: unknown;
-  readonly name?: unknown;
-}
-
 function requestId(): string {
   const crypto = globalThis.crypto;
   if (crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -89,17 +83,15 @@ function errorMessage(error: unknown): string {
   return typeof error === "string" && error.trim() ? error : "Unexpected error.";
 }
 
-function messageText(message: unknown): string | null {
-  if (message === null || typeof message !== "object") return null;
-  const record = message as { role?: unknown; content?: unknown };
-  if (record.role !== "user" && record.role !== "assistant") return null;
-  const content = record.content;
+function messageText(message: PluginAgentSnapshot["messages"][number] | PluginAgentSnapshot["partial"]): string | null {
+  if (!message || (message.role !== "user" && message.role !== "assistant")) return null;
+  const content = message.content;
   if (typeof content === "string") return content.trim() || null;
   if (!Array.isArray(content)) return null;
   const text = content
-    .filter((part): part is TextPart => part !== null && typeof part === "object")
+    .filter((part) => part !== null && typeof part === "object")
     .filter((part) => part.type === "text" && typeof part.text === "string")
-    .map((part) => part.text as string)
+    .map((part) => part.type === "text" && typeof part.text === "string" ? part.text : "")
     .join("\n")
     .trim();
   return text || null;
@@ -207,8 +199,8 @@ export function createArchitectPane(
   let uploading = false;
   let detaching = false;
   let error: string | null = null;
-  let historyHandles: PluginWidgetHandle<unknown>[] = [];
-  let liveHandles: PluginWidgetHandle<unknown>[] = [];
+  let historyHandles: DisposableHandle[] = [];
+  let liveHandles: DisposableHandle[] = [];
   let renderedHistoryKey: string | null = null;
   let historyTurns = 0;
   let disposed = false;
@@ -217,7 +209,7 @@ export function createArchitectPane(
   let chatHandoffDraft = false;
   let approving = false;
   let approvedToolCall: string | null = null;
-  let reviewButton: PluginWidgetHandle<unknown> | null = null;
+  let reviewButton: DisposableHandle | null = null;
   /** Which affordance opened the native file picker: sources (the default
    * corpus flow) or the workspace filing flow. */
   let uploadMode: "sources" | "workspace" = "sources";
@@ -238,19 +230,21 @@ export function createArchitectPane(
     delete uploadStatus.dataset.state;
   }
 
-  /** A change on one picker: the mode is a property of the input that fired,
-   * a change carrying no file is reported, and the selection is read before
-   * the input resets so the same file can be picked again later. */
+  /** Both picker events may describe one selection; clear the input before
+   * async work so the duplicate event cannot start a second conversion. */
   function onFilesChosen(input: HTMLInputElement, mode: "sources" | "workspace"): void {
-    if (signal.aborted || disposed) return;
+    if (signal.aborted || disposed || uploading) return;
     uploadMode = mode;
     const file = input.files?.item(0) ?? null;
     input.value = "";
-    if (file) {
-      void uploadFile(file);
+    if (!file) {
+      reportNoFileChosen();
       return;
     }
-    reportNoFileChosen();
+    uploadStatus.textContent = `Converting ${file.name}…`;
+    uploadStatus.className = "lp-upload-status";
+    delete uploadStatus.dataset.state;
+    void uploadFile(file);
   }
 
   /** Both pickers lock while a conversion is in flight: the native inputs
@@ -444,7 +438,7 @@ export function createArchitectPane(
       : "Start a conversation to create a path.";
   }
 
-  function disposeHandles(handles: PluginWidgetHandle<unknown>[]): void {
+  function disposeHandles(handles: DisposableHandle[]): void {
     for (const handle of handles.reverse()) handle.dispose();
   }
 
@@ -461,7 +455,7 @@ export function createArchitectPane(
 
   function appendTurn(
     target: HTMLElement,
-    handles: PluginWidgetHandle<unknown>[],
+    handles: DisposableHandle[],
     role: "user" | "assistant",
     text: string,
     partial = false,
@@ -487,12 +481,14 @@ export function createArchitectPane(
 
   /** Reasoning and tool activity. Streaming parts read as in progress; committed
    * ones read as finished, with reasoning collapsed so history stays scannable. */
-  function appendProgress(target: HTMLElement, message: unknown, streaming: boolean): number {
-    if (!message || typeof message !== "object") return 0;
-    const content = (message as { content?: unknown }).content;
-    if (!Array.isArray(content)) return 0;
+  function appendProgress(
+    target: HTMLElement,
+    message: PluginAgentSnapshot["messages"][number] | PluginAgentSnapshot["partial"],
+    streaming: boolean,
+  ): number {
+    if (!message || !Array.isArray(message.content)) return 0;
     let count = 0;
-    for (const part of content as TextPart[]) {
+    for (const part of message.content) {
       if (part?.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim()) {
         if (streaming) {
           const block = element(document, "div", "lp-chat-reasoning");
@@ -522,12 +518,12 @@ export function createArchitectPane(
     history.replaceChildren();
     let turns = 0;
     for (const message of conversation?.messages ?? []) {
-      if ((message as { role?: string }).role === "assistant") {
+      if (message.role === "assistant") {
         turns += appendProgress(history, message, false);
       }
       const text = messageText(message);
       if (!text) continue;
-      const role = (message as { role: string }).role === "user" ? "user" : "assistant";
+      const role = message.role === "user" ? "user" : "assistant";
       appendTurn(history, historyHandles, role, text);
       turns += 1;
     }
@@ -605,7 +601,7 @@ export function createArchitectPane(
         renderChatPathReview();
         updateComposer();
         try {
-          await ctx.call("architect.approveChatPath", { id, toolCallId: review.toolCallId });
+          await ctx.call<{ path: LearningPath }>("architect.approveChatPath", { id, toolCallId: review.toolCallId });
           approvedToolCall = review.toolCallId;
           error = null;
         } catch (problem) {
@@ -866,7 +862,6 @@ export function createArchitectPane(
   async function uploadToSources(file: File): Promise<void> {
     const targetVersion = loadVersion;
     const targetConversationId = conversation?.id ?? null;
-    uploadStatus.textContent = `Converting ${file.name}…`;
     try {
       const converted = await ctx.documents.toMarkdown(file, { signal });
       if (signal.aborted || disposed || loadVersion !== targetVersion) return;
@@ -994,7 +989,7 @@ export function createArchitectPane(
                   error.hidden = true;
                   save.update({ disabled: true, label: "Saving…" });
                   try {
-                    await ctx.call("workspace.saveSource", {
+                    await ctx.call<{ item: import("../domain.ts").WorkspaceItem }>("workspace.saveSource", {
                       pathId: target.path.id,
                       name,
                       markdown,
@@ -1037,7 +1032,9 @@ export function createArchitectPane(
     if (signal.aborted || disposed) return;
     reportNoFileChosen();
   };
+  sourcesPicker.input.addEventListener("input", onSourcesChange, { signal });
   sourcesPicker.input.addEventListener("change", onSourcesChange, { signal });
+  workspacePicker.input.addEventListener("input", onWorkspaceChange, { signal });
   workspacePicker.input.addEventListener("change", onWorkspaceChange, { signal });
   sourcesPicker.input.addEventListener("cancel", onPickerCancel, { signal });
   workspacePicker.input.addEventListener("cancel", onPickerCancel, { signal });
@@ -1060,7 +1057,9 @@ export function createArchitectPane(
     dispose() {
       if (disposed) return;
       disposed = true;
+      sourcesPicker.input.removeEventListener("input", onSourcesChange);
       sourcesPicker.input.removeEventListener("change", onSourcesChange);
+      workspacePicker.input.removeEventListener("input", onWorkspaceChange);
       workspacePicker.input.removeEventListener("change", onWorkspaceChange);
       sourcesPicker.input.removeEventListener("cancel", onPickerCancel);
       workspacePicker.input.removeEventListener("cancel", onPickerCancel);

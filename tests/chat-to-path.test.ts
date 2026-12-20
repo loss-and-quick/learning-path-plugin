@@ -171,7 +171,7 @@ test("chat-origin tools stage only; follow-up and an explicit approval of the di
     const unattached = await sourceTool.execute!("unattached-source", scopedProposal, backend.controller.signal);
     assert.equal(unattached.isError, true);
     const content = unattached.content[0];
-    assert.match(content && content.type === "text" ? content.text : "", /not attached to this Architect conversation/);
+    assert.match(content && content.type === "text" ? content.text : "", /unavailable to this Architect conversation/);
     await backend.call("sources.save", {
       name: "unattached.md",
       markdown: "Unattached source text.",

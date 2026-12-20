@@ -1469,9 +1469,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const model = await resolveModel(value.model);
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     ensureRegistered(model);
-    if (runningArchitectConversation()) {
-      throw new Error("An Architect conversation is still running. Stop it or wait before starting another one.");
-    }
+    const running = runningArchitectConversation();
     debug("architect.create.model", { provider: model.provider, id: model.id });
     const chatHandoff = value.origin === "teaching-chat";
     if (chatHandoff) {
@@ -1480,7 +1478,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     }
     const conversation = ctx.agents.create(chatHandoff ? CHAT_PATH_ARCHITECT_ID : ARCHITECT_DEFINITION_ID);
     if (sourceIds.length > 0) store.attachConversationSources(conversation.id, sourceIds);
-    if (runningArchitectConversation() === null) {
+    if (!running) {
       if (chatHandoff) activeChatPathId = conversation.id;
       else activeChatId = conversation.id;
     }

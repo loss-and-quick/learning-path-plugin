@@ -100,7 +100,10 @@ export function microPrimingHookFor(type: NodeType): string {
 /** "OSTEP (textbook)" / "uploaded: linear-algebra-notes.md" — the spine in one line. */
 export function formatSourceSpine(spine: SourceSpine): string {
   if (spine.mode === "canonical") {
-    return spine.references.map((reference) => `${reference.title} (${reference.kind})`).join("; ");
+    return [
+      ...spine.references.map((reference) => `${reference.title} (${reference.kind})`),
+      ...(spine.supplements ?? []).map((source) => `${source.name} (uploaded source ${source.sourceId})`),
+    ].join("; ");
   }
   return spine.sources.map((source) => `${source.name} (uploaded source ${source.sourceId})`).join("; ");
 }

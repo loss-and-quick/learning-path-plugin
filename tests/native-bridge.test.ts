@@ -553,6 +553,80 @@ test("the workspace read tool serves bounded UTF-16 windows and the brief lists 
   }
 });
 
+test("linked child sessions can read path-spine uploads but not unrelated source-library entries", async () => {
+  const directory = temporaryDirectory();
+  const store = openLearningPathStore(directory);
+  const initial = makePath();
+  const source = store.saveSource({ name: "uploaded-notes.pdf.md", markdown: "# Uploaded notes\n\nActual source content." });
+  store.savePath({
+    ...initial,
+    sourceSpine: {
+      ...initial.sourceSpine,
+      supplements: [source.reference],
+    },
+  });
+  const unrelated = store.saveSource({ name: "other-path.pdf.md", markdown: "private other-path content" });
+  const filed = store.saveSource({ name: "filed-source.md", markdown: "node-linked source content" });
+  store.saveWorkspaceItem("path-linear-algebra", {
+    kind: "source",
+    title: "Filed source",
+    addedBy: "learner",
+    sourceId: filed.reference.sourceId,
+    links: [{ to: "n-skill", rel: "grounds" }],
+  });
+  const host = createHost({ dataDirectory: directory, chats: [chat("chat-skill", "practice")] });
+  try {
+    await host.call("sessions.link", {
+      pathId: "path-linear-algebra",
+      nodeId: "n-skill",
+      chatId: "chat-skill",
+      kind: "practice",
+    });
+    const tools = host.nativeTools("chat-skill", "practice");
+    const brief = await runTool(tools, "learning_path_get_brief", {});
+    assert.match(brief.text, new RegExp(source.reference.sourceId));
+    assert.match(NATIVE_BRIDGE_INSTRUCTIONS, /Uploaded sourceIds shown in the source spine are also readable/);
+    assert.match(NATIVE_BRIDGE_INSTRUCTIONS, /do not search the server filesystem/);
+
+    const first = await runTool(tools, "learning_path_read_workspace_item", {
+      itemId: source.reference.sourceId,
+      limit: 10,
+    });
+    assert.equal(first.isError, false);
+    assert.equal(first.details.itemId, source.reference.sourceId);
+    assert.equal(first.details.title, "uploaded-notes.pdf.md");
+    assert.equal(first.details.text, "# Uploaded");
+    assert.equal(first.details.nextOffset, 10);
+
+    const remainder = await runTool(tools, "learning_path_read_workspace_item", {
+      itemId: source.reference.sourceId,
+      offset: first.details.nextOffset,
+    });
+    assert.equal(remainder.isError, false);
+    assert.equal(remainder.details.text, " notes\n\nActual source content.");
+    assert.equal(remainder.details.nextOffset, null);
+
+    const filedSource = await runTool(tools, "learning_path_read_workspace_item", {
+      itemId: filed.reference.sourceId,
+    });
+    assert.equal(filedSource.isError, false);
+    assert.equal(filedSource.details.text, "node-linked source content");
+
+    const refused = await runTool(tools, "learning_path_read_workspace_item", {
+      itemId: unrelated.reference.sourceId,
+    });
+    assert.equal(refused.isError, true);
+    const unknown = await runTool(tools, "learning_path_read_workspace_item", {
+      itemId: "11111111-1111-1111-1111-111111111111",
+    });
+    assert.equal(refused.text, unknown.text, "unrelated ids do not reveal whether a source exists elsewhere");
+    assert.doesNotMatch(refused.text, new RegExp(unrelated.reference.sourceId));
+    assert.doesNotMatch(refused.text, /private other-path content/);
+  } finally {
+    close(host, directory);
+  }
+});
+
 test("the workspace read tool reads source items from the library, and stops for unlinked chats", async () => {
   const directory = temporaryDirectory();
   const store = openLearningPathStore(directory);

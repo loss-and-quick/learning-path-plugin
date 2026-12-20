@@ -2,6 +2,7 @@
  * and the learner's one approval in the Path Hub. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import type { PluginAgentSnapshot } from "learnharness-plugin-api";
 import { reviewableWorkspaceProposal } from "../src/workspace-proposal.ts";
 import type { WorkspaceProposal } from "../src/workspace-proposal.ts";
@@ -227,16 +228,19 @@ test("workspace.approveProposal files each item with grounds links and Architect
   assert.equal(store.readSource(items[0]!.sourceId!), "# Chapter 1\n\nDetails.");
 });
 
-test("approving the same proposal twice reports already filed instead of duplicating", async (t) => {
+test("approving the same proposal twice is refused instead of duplicating", async (t) => {
   const h = createHost();
   t.after(() => h.close());
   const chatId = await conversationWithPath(h);
   await stage(h, chatId, "proposal-1");
   const first = await h.call<{ filed: number; alreadyFiled: number }>("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" });
-  const second = await h.call<{ filed: number; alreadyFiled: number; workspace: WorkspaceManifest }>("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" });
   assert.deepEqual({ filed: first.filed, alreadyFiled: first.alreadyFiled }, { filed: 1, alreadyFiled: 0 });
-  assert.deepEqual({ filed: second.filed, alreadyFiled: second.alreadyFiled }, { filed: 0, alreadyFiled: 1 });
-  assert.equal(second.workspace.items.length, 1);
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" }),
+    /This proposal was already approved/,
+  );
+  const workspace = await h.call<{ workspace: WorkspaceManifest }>("workspace.list", { pathId: "path-linear-algebra" });
+  assert.equal(workspace.workspace.items.length, 1);
 });
 
 test("workspace.approveProposal rejects foreign, mismatched and superseded proposals", async (t) => {
@@ -315,7 +319,13 @@ test("the Architect pane reviews a workspace proposal, dismisses it without writ
   fixture.context.call = ((name: string, input?: unknown) => {
     if (name === "workspace.approveProposal") {
       approvals.push(input);
-      return Promise.resolve({ workspace: null, filed: 2, alreadyFiled: 0 });
+      return Promise.resolve({
+        workspace: null,
+        filed: 1,
+        linked: 1,
+        alreadyFiled: 1,
+        skipped: [{ title: "Practice set", reason: "Same Markdown as “Chapter 1”, which was filed once." }],
+      });
     }
     return originalCall(name, input);
   }) as typeof fixture.context.call;
@@ -346,7 +356,10 @@ test("the Architect pane reviews a workspace proposal, dismisses it without writ
     await file.props.onClick();
     await fixture.flush();
     assert.deepEqual(approvals, [{ id: "chat-architect", toolCallId: "proposal-ui-2" }]);
-    assert.match(text(), /Filed 2 item\(s\) in the workspace/);
+    assert.match(text(), /Filed 1 item\(s\) in the workspace/);
+    assert.match(text(), /Linked 1 existing item\(s\)/);
+    assert.match(text(), /1 item\(s\) were already filed/);
+    assert.match(text(), /Skipped “Practice set”: Same Markdown as “Chapter 1”/);
     assert.equal(
       fixture.all("mountButton").filter((entry) => entry.props.label === "File 2 items in Workspace").length,
       0,
@@ -355,4 +368,200 @@ test("the Architect pane reviews a workspace proposal, dismisses it without writ
   } finally {
     fixture.restore();
   }
+});
+
+test("identical Markdown in one proposal is one source: the rest is skipped with a reason", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1", [
+    { title: "Chapter 1", markdown: "# Same document", nodeIds: ["n-concept"] },
+    { title: "Chapter 1 (copy)", markdown: "# Same document", nodeIds: ["n-skill"] },
+  ]);
+  const result = await h.call<{
+    filed: number;
+    linked: number;
+    alreadyFiled: number;
+    skipped: { title: string; reason: string }[];
+    workspace: WorkspaceManifest;
+  }>("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" });
+  assert.equal(result.filed, 1);
+  assert.equal(result.linked, 0);
+  assert.equal(result.alreadyFiled, 0);
+  assert.deepEqual(result.skipped.map((entry) => entry.title), ["Chapter 1 (copy)"]);
+  assert.match(result.skipped[0]!.reason, /Chapter 1/);
+  assert.equal(result.workspace.items.length, 1, "one source for one document");
+});
+
+test("a link-only addition counts as linked and a fully present item as already filed", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1", [
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept"] },
+  ]);
+  await h.call("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" });
+
+  await stage(h, chatId, "proposal-2", [
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept", "n-skill"] },
+  ]);
+  const linked = await h.call<{ filed: number; linked: number; alreadyFiled: number }>(
+    "workspace.approveProposal",
+    { id: chatId, toolCallId: "proposal-2" },
+  );
+  assert.deepEqual(
+    { filed: linked.filed, linked: linked.linked, alreadyFiled: linked.alreadyFiled },
+    { filed: 0, linked: 1, alreadyFiled: 0 },
+  );
+
+  await stage(h, chatId, "proposal-3", [
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept", "n-skill"] },
+  ]);
+  const present = await h.call<{ filed: number; linked: number; alreadyFiled: number }>(
+    "workspace.approveProposal",
+    { id: chatId, toolCallId: "proposal-3" },
+  );
+  assert.deepEqual(
+    { filed: present.filed, linked: present.linked, alreadyFiled: present.alreadyFiled },
+    { filed: 0, linked: 0, alreadyFiled: 1 },
+  );
+});
+
+test("approval preflights the manifest cap and refuses the whole batch before writing", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  const store = openLearningPathStore(h.dataDirectory);
+  for (let index = 0; index < 299; index++) {
+    store.saveWorkspaceItem(
+      "path-linear-algebra",
+      { kind: "note", title: `Note ${index}`, addedBy: "learner", links: [] },
+      `note ${index}`,
+    );
+  }
+  assert.equal(store.workspace("path-linear-algebra")!.items.length, 299);
+  await stage(h, chatId, "proposal-1", [
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: [] },
+    { title: "Chapter 2", markdown: "# Chapter 2", nodeIds: [] },
+  ]);
+  const eventsBefore = h.events.filter((event) => event.topic === "workspace-changed").length;
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" }),
+    /The workspace holds 299 of 300 items; this batch adds 2\. Free space or file fewer items\./,
+  );
+  assert.equal(
+    openLearningPathStore(h.dataDirectory).workspace("path-linear-algebra")!.items.length,
+    299,
+    "nothing was written",
+  );
+  assert.equal(
+    h.events.filter((event) => event.topic === "workspace-changed").length,
+    eventsBefore,
+    "a refused batch announces nothing",
+  );
+});
+
+test("a mid-batch write failure announces what was filed and reports partial counts", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1", [
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: [] },
+    { title: "Chapter 2", markdown: "# Chapter 2", nodeIds: [] },
+  ]);
+  const originalRename = fs.renameSync;
+  let manifestWrites = 0;
+  fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to).endsWith("manifest.json") && (manifestWrites += 1) === 2) {
+      throw new Error("simulated workspace write failure");
+    }
+    return originalRename(from, to);
+  }) as typeof fs.renameSync;
+  try {
+    await assert.rejects(
+      h.call("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" }),
+      /Approval failed at "Chapter 2": simulated workspace write failure Filed 1, linked 0, already filed 0\./,
+    );
+  } finally {
+    fs.renameSync = originalRename;
+  }
+  assert.equal(
+    h.events.filter((event) => event.topic === "workspace-changed").length,
+    1,
+    "the partial batch is announced so the UI is never stale",
+  );
+  const workspace = await h.call<{ workspace: WorkspaceManifest }>("workspace.list", {
+    pathId: "path-linear-algebra",
+  });
+  assert.equal(workspace.workspace.items.length, 1);
+  assert.equal(workspace.workspace.items[0]!.title, "Chapter 1");
+  // The failed approval is not recorded, so a retry can finish the batch.
+  const retried = await h.call<{ filed: number; alreadyFiled: number }>(
+    "workspace.approveProposal",
+    { id: chatId, toolCallId: "proposal-1" },
+  );
+  assert.deepEqual(
+    { filed: retried.filed, alreadyFiled: retried.alreadyFiled },
+    { filed: 1, alreadyFiled: 1 },
+  );
+});
+
+test("an approval marker persists across reopen and a re-approval cannot recreate a deleted item", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1", [
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept"] },
+  ]);
+  const first = await h.call<{ workspace: WorkspaceManifest }>("workspace.approveProposal", {
+    id: chatId,
+    toolCallId: "proposal-1",
+  });
+  const itemId = first.workspace.items[0]!.id;
+  assert.equal(
+    openLearningPathStore(h.dataDirectory).isProposalApproved(chatId, "proposal-1"),
+    true,
+    "the marker is on disk, not only in pane memory",
+  );
+  await h.call("workspace.deleteItem", { pathId: "path-linear-algebra", itemId });
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" }),
+    /This proposal was already approved/,
+  );
+  const workspace = await h.call<{ workspace: WorkspaceManifest | null }>("workspace.list", {
+    pathId: "path-linear-algebra",
+  });
+  assert.equal(workspace.workspace?.items.length ?? 0, 0, "the learner's deletion wins");
+});
+
+test("re-approval cannot restore removed links, while a new proposal is still approvable", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-1", [
+    { title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept"] },
+  ]);
+  const first = await h.call<{ workspace: WorkspaceManifest }>("workspace.approveProposal", {
+    id: chatId,
+    toolCallId: "proposal-1",
+  });
+  const itemId = first.workspace.items[0]!.id;
+  await h.call("workspace.updateItemMeta", { pathId: "path-linear-algebra", itemId, links: [] });
+  await assert.rejects(
+    h.call("workspace.approveProposal", { id: chatId, toolCallId: "proposal-1" }),
+    /This proposal was already approved/,
+  );
+  const after = await h.call<{ workspace: WorkspaceManifest }>("workspace.list", {
+    pathId: "path-linear-algebra",
+  });
+  assert.deepEqual(after.workspace.items[0]!.links, [], "the learner's link edit wins");
+
+  await stage(h, chatId, "proposal-2", [
+    { title: "Chapter 2", markdown: "# Chapter 2", nodeIds: ["n-skill"] },
+  ]);
+  const second = await h.call<{ filed: number }>("workspace.approveProposal", {
+    id: chatId,
+    toolCallId: "proposal-2",
+  });
+  assert.equal(second.filed, 1, "a new proposal (new toolCallId) is approvable");
 });

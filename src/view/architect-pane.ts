@@ -713,17 +713,34 @@ export function createArchitectPane(
         approvingWorkspace = true;
         renderWorkspaceProposalReview();
         try {
-          const result = await ctx.call<{ filed?: number; alreadyFiled?: number }>(
+          const result = await ctx.call<{
+            filed?: number;
+            linked?: number;
+            alreadyFiled?: number;
+            skipped?: { title?: string; reason?: string }[];
+          }>(
             "workspace.approveProposal",
             { id, toolCallId: review.toolCallId },
           );
           const filed = typeof result?.filed === "number" ? result.filed : proposal.items.length;
+          const linked = typeof result?.linked === "number" ? result.linked : 0;
           const alreadyFiled = typeof result?.alreadyFiled === "number" ? result.alreadyFiled : 0;
+          const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
           approvedWorkspaceToolCall = review.toolCallId;
+          const parts: string[] = [];
+          if (filed > 0) parts.push(`Filed ${filed} item(s) in the workspace.`);
+          if (linked > 0) parts.push(`Linked ${linked} existing item(s).`);
+          if (alreadyFiled > 0) parts.push(`${alreadyFiled} item(s) were already filed.`);
+          for (const entry of skipped) {
+            const reason = entry.reason ?? "duplicate document";
+            parts.push(
+              `Skipped “${entry.title ?? "item"}”: ${reason}${/[.!?]$/.test(reason) ? "" : "."}`,
+            );
+          }
+          if (parts.length === 0) parts.push("Nothing new was filed in the workspace.");
           workspaceReviewOutcome = {
             toolCallId: review.toolCallId,
-            text: `Filed ${filed} item(s) in the workspace.` +
-              (alreadyFiled > 0 ? ` ${alreadyFiled} were already filed.` : ""),
+            text: parts.join(" "),
             state: "success",
           };
           error = null;

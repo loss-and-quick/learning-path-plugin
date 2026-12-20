@@ -42,6 +42,7 @@ import {
   DomainValidationError,
   PROGRESSION_STATES,
   MAX_PATH_TAGS,
+  MAX_WORKSPACE_ITEMS,
   MAX_WORKSPACE_ITEM_TITLE_LENGTH,
   MAX_WORKSPACE_NOTE_BYTES,
   WORKSPACE_LINK_RELS,
@@ -1245,9 +1246,10 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
 
   // The Architect proposes workspace material but never files it: this approves
   // one exact committed proposal after re-validating it against live state.
-  // Approval is idempotent per proposal content: a re-approval (or a repeated
-  // item) finds the same hash-deduplicated source already filed under the path
-  // and reports it instead of adding a second manifest entry.
+  // An approval is remembered per conversation and tool call id, so a
+  // re-approval can never undo the learner's later edits. Within one proposal
+  // identical Markdown is one source, and a link-only addition is reported as
+  // linked rather than filed.
   handle("workspace.approveProposal", (input) => {
     const value = object(input, "workspace.approveProposal");
     const id = readText(value.id, "id", { max: 128 });
@@ -1255,6 +1257,9 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const review = reviewableWorkspaceProposal(ctx.agents.get(id));
     if (review?.toolCallId !== toolCallId) {
       throw new Error("No current workspace proposal matches that approval.");
+    }
+    if (store.isProposalApproved(id, toolCallId)) {
+      throw new Error("This proposal was already approved.");
     }
     if (ctx.signal.aborted) throw new Error("The Learning Path plugin is shutting down.");
     const proposal = review.proposal;
@@ -1283,24 +1288,83 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
         `This workspace proposal links nodes that no longer exist: ${missingNodes.join(", ")}. Ask the Architect for a new proposal.`,
       );
     }
-    let filed = 0;
-    let alreadyFiled = 0;
+
+    // Preflight the whole batch against the manifest cap before any write:
+    // count the items that would create a NEW manifest entry, with the same
+    // source lookup filing uses (identical Markdown is one source).
+    const manifestItems = store.workspace(path.id)?.items ?? [];
+    const filedSourceIds = new Set(
+      manifestItems
+        .filter((item) => item.kind === "source" && item.sourceId !== undefined)
+        .map((item) => item.sourceId!),
+    );
+    const knownSources = store.sources();
+    const countedContents = new Set<string>();
+    let adding = 0;
     for (const item of proposal.items) {
-      const result = fileWorkspaceSource(store, path.id, {
-        name: item.title,
-        markdown: item.markdown,
-        title: item.title,
-        ...(item.caption === undefined ? {} : { caption: item.caption }),
-        links: item.nodeIds.map((nodeId) => ({ to: nodeId, rel: DOCUMENT_LINK_REL })),
-      }, `architect:${id}`);
-      if (result.alreadyFiled && !result.linkAdded) alreadyFiled++;
-      else filed++;
-      if (!result.deduplicated) {
-        emit(EVENT_SOURCES_CHANGED, { sourceId: result.reference.sourceId, deduplicated: false });
-      }
+      const sha256 = createHash("sha256").update(item.markdown, "utf8").digest("hex");
+      const byteSize = Buffer.byteLength(item.markdown, "utf8");
+      const contentKey = `${sha256}:${byteSize}`;
+      if (countedContents.has(contentKey)) continue;
+      countedContents.add(contentKey);
+      const existingSource = knownSources.find(
+        (source) => source.sha256 === sha256 && source.byteSize === byteSize,
+      );
+      if (existingSource && filedSourceIds.has(existingSource.sourceId)) continue;
+      adding++;
     }
+    if (manifestItems.length + adding > MAX_WORKSPACE_ITEMS) {
+      throw new Error(
+        `The workspace holds ${manifestItems.length} of ${MAX_WORKSPACE_ITEMS} items; this batch adds ${adding}. Free space or file fewer items.`,
+      );
+    }
+
+    let filed = 0;
+    let linked = 0;
+    let alreadyFiled = 0;
+    const skipped: { title: string; reason: string }[] = [];
+    const filedByContent = new Map<string, string>();
+    let currentTitle = "";
+    try {
+      for (const item of proposal.items) {
+        currentTitle = item.title;
+        const contentKey = createHash("sha256").update(item.markdown, "utf8").digest("hex");
+        const firstTitle = filedByContent.get(contentKey);
+        if (firstTitle !== undefined) {
+          skipped.push({
+            title: item.title,
+            reason: `Same Markdown as "${firstTitle}", which was filed once.`,
+          });
+          continue;
+        }
+        filedByContent.set(contentKey, item.title);
+        const result = fileWorkspaceSource(store, path.id, {
+          name: item.title,
+          markdown: item.markdown,
+          title: item.title,
+          ...(item.caption === undefined ? {} : { caption: item.caption }),
+          links: item.nodeIds.map((nodeId) => ({ to: nodeId, rel: DOCUMENT_LINK_REL })),
+        }, `architect:${id}`);
+        if (result.alreadyFiled && result.linkAdded) linked++;
+        else if (result.alreadyFiled) alreadyFiled++;
+        else filed++;
+        if (!result.deduplicated) {
+          emit(EVENT_SOURCES_CHANGED, { sourceId: result.reference.sourceId, deduplicated: false });
+        }
+      }
+    } catch (error) {
+      // Never leave the UI stale: announce whatever did land and report the
+      // partial counts with the item that stopped the batch.
+      if (filed + linked > 0) emit(EVENT_WORKSPACE_CHANGED, { pathId: path.id });
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Approval failed at "${currentTitle}": ${reason} Filed ${filed}, linked ${linked}, already filed ${alreadyFiled}.`,
+      );
+    }
+    // Mark only after every write succeeded: a partial batch stays retryable.
     emit(EVENT_WORKSPACE_CHANGED, { pathId: path.id });
-    return { workspace: store.workspace(path.id), filed, alreadyFiled };
+    store.markProposalApproved(id, toolCallId);
+    return { workspace: store.workspace(path.id), filed, linked, alreadyFiled, skipped };
   });
 
   /** Bounded read: content files are capped at MAX_WORKSPACE_NOTE_BYTES on

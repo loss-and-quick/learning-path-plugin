@@ -616,28 +616,101 @@ test("a remount recovers an unclaimed running Architect conversation and opens t
   }
 });
 
-test("a running chat from another path is not replaced by the selected path's idle chat", async () => {
-  const linear = makePath();
-  const geometry = { ...makePath(), id: "path-geometry", title: "Geometry", architectChatId: "chat-geometry" };
+test("one activation restores the Architect conversation and visibility across remounts", async () => {
   const fixture = createViewFixture({
-    paths: [linear, geometry],
+    paths: [makePath()],
+    conversations: [snapshot("chat-architect", { messages: [assistant("Saved plan.")] })],
+  });
+  const restore = { hasSnapshot: false, conversationId: null as string | null, architectOpen: false, selectedPathId: null as string | null };
+  let firstCleanup: (() => void) | undefined;
+  try {
+    const firstController = new AbortController();
+    firstCleanup = mountPathHub(fixture.context, fixture.root, firstController.signal, {
+      architectRestore: restore,
+    });
+    await fixture.flush();
+    const refine = liveButtons(fixture).find((button) => button.props.label === "Refine Path")!;
+    await refine.props.onClick();
+    await fixture.flush();
+    assert.equal(restore.conversationId, "chat-architect");
+    assert.equal(restore.architectOpen, true);
+
+    // The run can finish while the tab is away; restoration uses the saved id
+    // and open state rather than requiring it to remain running.
+    const completed = structuredClone(fixture.conversations.get("chat-architect")!);
+    completed.status = "waiting";
+    fixture.conversations.set("chat-architect", completed);
+    firstController.abort();
+    firstCleanup();
+    fixture.root.replaceChildren();
+
+    const secondController = new AbortController();
+    const secondCleanup = mountPathHub(fixture.context, fixture.root, secondController.signal, {
+      architectRestore: restore,
+    });
+    await fixture.flush();
+    assert.equal(fixture.root.querySelector<HTMLElement>(".lp-architect-pane")!.hidden, false);
+    assert.ok(fixture.all("mountMarkdown").some((mount) => mount.props.text === "Saved plan."));
+    secondController.abort();
+    secondCleanup();
+  } finally {
+    firstCleanup?.();
+    fixture.restore();
+  }
+});
+
+test("a closed Architect pane stays closed across an activation remount", async () => {
+  const fixture = createViewFixture({
+    paths: [makePath()],
+    conversations: [snapshot("chat-architect", { messages: [assistant("Saved plan.")] })],
+  });
+  const restore = { hasSnapshot: false, conversationId: null as string | null, architectOpen: false, selectedPathId: null as string | null };
+  try {
+    const firstController = new AbortController();
+    const firstCleanup = mountPathHub(fixture.context, fixture.root, firstController.signal, {
+      architectRestore: restore,
+    });
+    await fixture.flush();
+    const refine = liveButtons(fixture).find((button) => button.props.label === "Refine Path")!;
+    await refine.props.onClick();
+    await fixture.flush();
+    await liveButtons(fixture).find((button) => button.props.label === "Refine Path · on")!.props.onClick();
+    assert.equal(restore.architectOpen, false);
+    firstController.abort();
+    firstCleanup();
+    fixture.root.replaceChildren();
+
+    const secondController = new AbortController();
+    const secondCleanup = mountPathHub(fixture.context, fixture.root, secondController.signal, {
+      architectRestore: restore,
+    });
+    await fixture.flush();
+    assert.equal(fixture.root.querySelector<HTMLElement>(".lp-architect-pane")!.hidden, true);
+    secondController.abort();
+    secondCleanup();
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("cold start does not guess between multiple unclaimed running conversations", async () => {
+  const fixture = createViewFixture({
+    paths: [makePath()],
     conversations: [
-      snapshot("chat-architect"),
-      snapshot("chat-geometry", {
-        status: "running",
-        updatedAt: "2026-02-01T00:20:00.000Z",
-        messages: [user("Build a geometry path.")],
-      }),
+      snapshot("draft-running-a", { status: "running", updatedAt: "2026-02-01T00:20:00.000Z" }),
+      snapshot("draft-running-b", { status: "running", updatedAt: "2026-02-01T00:21:00.000Z" }),
     ],
   });
   try {
     const container = await mounted(fixture);
-    assert.equal(container.querySelector<HTMLElement>(".lp-architect-pane")!.hidden, false);
-    assert.match(container.textContent ?? "", /Build a geometry path\./);
-    const loads = fixture.calls.filter((call) => call.name === "architect.get");
-    assert.deepEqual(loads.map((call) => call.input), [{ id: "chat-geometry" }],
-      "the recovered run remains in view instead of being replaced by an idle selected chat");
-    assert.equal(fixture.find("mountStandardComposer").props.composer.busy, true);
+    assert.equal(container.querySelector<HTMLElement>(".lp-architect-pane")!.hidden, true);
+    assert.ok(
+      fixture.calls
+        .filter((call) => call.name === "architect.get")
+        .every((call) => (call.input as { id: string }).id !== "draft-running-a" &&
+          (call.input as { id: string }).id !== "draft-running-b"),
+      "multiple unclaimed runs are not guessed",
+    );
   } finally {
     fixture.restore();
   }

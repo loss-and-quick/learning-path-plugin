@@ -2,6 +2,7 @@
  * Registers the Path Hub view, session actions/tool cards and the dedicated
  * settings page (artifact defaults, Architect model preference, safe deletion). */
 import type { PluginFrontendContext } from "learnharness-plugin-api";
+import type { ArchitectRestoreState } from "./view/path-hub.ts";
 import { registerSessionActions } from "./session-actions.ts";
 import { mountSettingsPage } from "./settings.ts";
 import { mountPathHub } from "./view/path-hub.ts";
@@ -9,6 +10,12 @@ import { registerLearningPathToolRenderers } from "./view/tool-renderers.ts";
 
 export function activate(ctx: PluginFrontendContext): () => void {
   const disposers: (() => void)[] = [];
+  const architectRestore: ArchitectRestoreState = {
+    hasSnapshot: false,
+    conversationId: null,
+    architectOpen: false,
+    selectedPathId: null,
+  };
 
   disposers.push(
     ctx.registerView({
@@ -16,7 +23,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       name: "Learning Paths",
       mount(container, signal) {
         container.classList.add("learning-path-view");
-        const cleanup = mountPathHub(ctx, container, signal);
+        const cleanup = mountPathHub(ctx, container, signal, { architectRestore });
         return () => {
           cleanup();
           container.replaceChildren();

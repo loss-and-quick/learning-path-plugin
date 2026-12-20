@@ -138,11 +138,21 @@ function countNodes(path: LearningPath): { total: number; consolidated: number; 
 }
 
 /** Mount the Path Hub into a plugin view container and return its cleanup. */
+export interface ArchitectRestoreState {
+  /** True after a prior Path Hub mount captured its final state. */
+  hasSnapshot: boolean;
+  conversationId: string | null;
+  architectOpen: boolean;
+  selectedPathId: string | null;
+}
+
 export interface PathHubOptions {
   /** Test seam: inject the native session host so no network/storage is touched. */
   readonly sessionHost?: NativeSessionHost;
   /** Test seam: observe or replace the browser download for an export. */
   readonly onExport?: (exported: ExportedLearningPath) => void;
+  /** Activation-scoped state used to restore the pane across view remounts. */
+  readonly architectRestore?: ArchitectRestoreState;
 }
 
 export function mountPathHub(
@@ -152,6 +162,14 @@ export function mountPathHub(
   options: PathHubOptions = {},
 ): () => void {
   const document = container.ownerDocument;
+  const restoreState = options.architectRestore ?? {
+    hasSnapshot: false,
+    conversationId: null,
+    architectOpen: false,
+    selectedPathId: null,
+  };
+  let restorationPending = restoreState.hasSnapshot;
+  const coldStart = !restoreState.hasSnapshot;
   const root = element(document, "div", "lp-hub");
   container.append(root);
 
@@ -264,7 +282,7 @@ export function mountPathHub(
   let path: LearningPath | null = null;
   /** The selected path's workspace manifest, or null before the first item. */
   let workspace: WorkspaceManifest | null = null;
-  let selectedPathId: string | null = null;
+  let selectedPathId: string | null = restoreState.hasSnapshot ? restoreState.selectedPathId : null;
   let selectedNodeId: string | null = null;
   /** Window shape the learner controls: Expand stretches the window across
    * the whole hub, and a dragged width (null = the measured default half)
@@ -288,7 +306,7 @@ export function mountPathHub(
   /** Whether the Architect pane is visible. Visibility is separate from
    * refinement: Create a Path also opens the pane, but on a fresh draft rather
    * than the selected path's conversation. */
-  let architectOpen = false;
+  let architectOpen = restoreState.hasSnapshot ? restoreState.architectOpen : false;
   /** Path whose Architect conversation was last opened automatically. Background
    * refreshes for the same path never switch away from the conversation in view. */
   let autoLoadedPathId: string | null = null;
@@ -379,6 +397,18 @@ export function mountPathHub(
   });
 
   const live = (token: number): boolean => !disposed && !signal.aborted && token === loadToken;
+
+  function syncRestoreState(): void {
+    if (!options.architectRestore || restorationPending) return;
+    restoreState.conversationId = pane.conversationId();
+    restoreState.architectOpen = architectOpen;
+    restoreState.selectedPathId = selectedPathId;
+  }
+
+  function beginInteraction(): void {
+    restorationPending = false;
+    syncRestoreState();
+  }
 
   function showError(message: string | null): void {
     if (disposed || signal.aborted) return;
@@ -778,6 +808,7 @@ export function mountPathHub(
 
   function renderHeader(): void {
     if (disposed || signal.aborted) return;
+    syncRestoreState();
     pathSelect.replaceChildren();
     for (const summaryItem of summaries) {
       const option = element(document, "option", undefined, summaryItem.title);
@@ -856,12 +887,10 @@ export function mountPathHub(
     }
   }
 
-  /** The conversation an empty pane should recover: a generation still
-   * running on the backend must survive a remount (a tab switch rebuilds the
-   * view with conversation=null). The selected path's own chat wins when it
-   * is the one running; otherwise the most recently updated running
-   * conversation — a new-path draft no path has claimed yet. */
-  async function findRunningConversation(token: number): Promise<PluginAgentSnapshot | null> {
+  /** Cold-start fallback only: a selected path's running chat wins; an
+   * unclaimed running draft is recovered only when it is the sole candidate.
+   * Multiple unclaimed runs are intentionally left alone rather than guessed. */
+  async function findColdStartConversation(token: number): Promise<PluginAgentSnapshot | null> {
     if (disposed || signal.aborted) return null;
     try {
       const result = await ctx.call<{ conversations: readonly PluginAgentSnapshot[] }>(
@@ -871,17 +900,17 @@ export function mountPathHub(
       const running = (result.conversations ?? []).filter(
         (candidate) => candidate.status === "running",
       );
-      const claimedChatId = path?.architectChatId ?? null;
-      const preferred = claimedChatId
-        ? running.find((candidate) => candidate.id === claimedChatId)
+      const selectedChatId = path?.architectChatId ?? null;
+      const selected = selectedChatId
+        ? running.find((candidate) => candidate.id === selectedChatId)
         : undefined;
-      return (
-        preferred ??
-        [...running].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ??
-        null
-      );
+      if (selected) return selected;
+      const claimed = new Set(summaries.flatMap((entry) =>
+        entry.architectChatId ? [entry.architectChatId] : [],
+      ));
+      const unclaimed = running.filter((candidate) => !claimed.has(candidate.id));
+      return unclaimed.length === 1 ? unclaimed[0]! : null;
     } catch {
-      // Rediscovery is best-effort: the ordinary auto-load still runs.
       return null;
     }
   }
@@ -908,6 +937,7 @@ export function mountPathHub(
     // A top-bar navigation may have arrived before this mount finished loading.
     const target = consumePathHubTarget();
     if (target) {
+      beginInteraction();
       selectedPathId = target.pathId;
       selectedNodeId = target.nodeId;
     }
@@ -955,20 +985,40 @@ export function mountPathHub(
       // already in the pane (a draft or one the learner closed) is never
       // stolen, and once recovered the pane is no longer empty, so refresh
       // ticks keep it live without re-running the search.
-      let recoveredRunning = false;
-      if (pane.conversationId() === null && !pane.isNewDraft()) {
-        const running = await findRunningConversation(token);
-        // Discovery is async: do not overwrite a draft, refinement, or newer
-        // refresh that became authoritative while the list read was in flight.
+      // An activation-scoped snapshot wins over backend discovery. It restores
+      // even an idle or completed conversation, and preserves whether the
+      // learner had left the pane open or hidden.
+      if (
+        restorationPending &&
+        !target &&
+        restoreState.conversationId &&
+        pane.conversationId() === null &&
+        !pane.isNewDraft()
+      ) {
+        const restoredId = restoreState.conversationId;
+        const restoredOpen = restoreState.architectOpen;
+        const restored = await pane.load(restoredId);
+        if (live(token) && restored && pane.conversationId() === restored.id) {
+          architectOpen = restoredOpen;
+          if (path && path.architectChatId === restored.id) autoLoadedPathId = path.id;
+          renderHeader();
+        }
+      }
+      if (restorationPending && live(token)) {
+        restorationPending = false;
+        syncRestoreState();
+      }
+
+      // Cold-start fallback only: no prior mount state exists, so rediscover a
+      // selected path run or exactly one unclaimed run without guessing among
+      // several independent new-path drafts.
+      if (coldStart && !target && pane.conversationId() === null && !pane.isNewDraft()) {
+        const running = await findColdStartConversation(token);
         if (running && live(token) && pane.conversationId() === null && !pane.isNewDraft()) {
           const recovered = await pane.load(running.id);
-          // A successful load owns the pane even when this particular refresh
-          // went stale while it was in flight; another learner choice wins
-          // whenever it replaced the recovered conversation first.
           if (recovered && pane.conversationId() === recovered.id) {
             architectOpen = true;
-            recoveredRunning = recovered.status === "running";
-            if (recoveredRunning && path) autoLoadedPathId = path.id;
+            syncRestoreState();
             renderHeader();
           }
         }
@@ -985,8 +1035,7 @@ export function mountPathHub(
         path?.architectChatId &&
         paneClaimed &&
         !pane.isNewDraft() &&
-        path.id !== autoLoadedPathId &&
-        !recoveredRunning
+        path.id !== autoLoadedPathId
       ) {
         autoLoadedPathId = path.id;
         if (paneChat !== path.architectChatId) {
@@ -1008,6 +1057,7 @@ export function mountPathHub(
 
   async function selectPath(pathId: string): Promise<void> {
     if (disposed || signal.aborted || pathId === selectedPathId) return;
+    beginInteraction();
     selectedPathId = pathId;
     selectedNodeId = null;
     nodeDeselected = false;
@@ -1072,6 +1122,7 @@ export function mountPathHub(
 
   async function discussPivot(pivot: PivotSuggestion, node: PathNode): Promise<void> {
     if (disposed || signal.aborted) return;
+    beginInteraction();
     architectOpen = true;
     renderHeader();
     // A pivot belongs to this path: discuss it in the path's own Architect
@@ -1281,6 +1332,7 @@ export function mountPathHub(
         // toggle label stays off, and pressing Refine Path still loads the
         // selected path's conversation. Render only after the draft is open,
         // or the label still reads the conversation startNew cleared.
+        beginInteraction();
         architectOpen = true;
         pane.startNew();
         renderHeader();
@@ -1300,10 +1352,12 @@ export function mountPathHub(
         if (signal.aborted || disposed) return;
         // Already refining the selected path: the toggle closes the pane.
         if (architectOpen && path?.architectChatId === pane.conversationId()) {
+          beginInteraction();
           architectOpen = false;
           renderHeader();
           return;
         }
+        beginInteraction();
         architectOpen = true;
         renderHeader();
         // Refine Path always means the selected path's conversation, even over
@@ -1454,6 +1508,9 @@ export function mountPathHub(
 
   const onAbort = (): void => {
     if (disposed) return;
+    restorationPending = false;
+    syncRestoreState();
+    if (options.architectRestore) options.architectRestore.hasSnapshot = true;
     disposed = true;
     loadToken += 1;
     offNotification();

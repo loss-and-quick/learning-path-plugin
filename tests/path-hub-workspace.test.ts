@@ -928,6 +928,44 @@ test("Select from computer files a picked document through the same filing dialo
   }
 });
 
+test("Done after attaching closes the import dialog instead of importing again", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    settings: { artifactDefaults: {}, companionAttachmentImportEnabled: true },
+  });
+  try {
+    await mounted(fixture);
+    selectRoadmapCard(fixture.root, "n-skill");
+    await openLedgerTab(fixture);
+    nativeButtonIn(workspaceBody(fixture.root), "Import package…").click();
+    const input = workspaceBody(fixture.root).querySelector<HTMLInputElement>('input[aria-label="Select a companion attachment package"]')!;
+    const packageFile = new File([JSON.stringify({ format: "learning-path.attachments", version: 1, producer: { id: "companion", label: "Companion" }, target: { pathId: path.id, nodeId: "n-skill" }, entries: [
+      { id: "entry-1", title: "First", markdown: "# first" },
+      { id: "entry-2", title: "Second", markdown: "# second" },
+    ] })], "package.json", { type: "application/json" });
+    Object.defineProperty(input, "files", { configurable: true, value: [packageFile] });
+    fire(input, "change");
+    await fixture.flush();
+
+    const saves = () => fixture.calls.filter((call) => call.name === "workspace.saveSource").length;
+    const before = saves();
+    const attach = fixture.all("mountButton").findLast((item) => item.props.label === "Attach 2 items")!;
+    await attach.props.onClick();
+    await fixture.flush();
+    assert.equal(saves(), before + 2, "attaching files both entries once");
+
+    const done = fixture.all("mountButton").findLast((item) => item.props.label === "Done")!;
+    assert.ok(done, "the attach control turns into Done");
+    await done.props.onClick();
+    await fixture.flush();
+    assert.equal(saves(), before + 2, "Done must not import the same entries again");
+    assert.ok(done.disposed >= 1, "Done closes the dialog");
+  } finally {
+    fixture.restore();
+  }
+});
+
 test("companion import truncates captions, skips capacity for filed sources, and cancels after the in-flight save", async () => {
   const path = makePath();
   const sourceItem = makeItem({ kind: "source", sourceId: "source-existing", title: "Existing", links: [] });
@@ -966,6 +1004,9 @@ test("companion import truncates captions, skips capacity for filed sources, and
     fire(input, "change");
     await fixture.flush();
     const dialog = fixture.all("openDialog").at(-1)!;
+    const excerpt = dialog.container.querySelector<HTMLElement>(".lp-workspace-attachment-row small")?.textContent ?? "";
+    assert.ok(!excerpt.includes("#"), "the preview drops markdown heading markers");
+    assert.match(excerpt, /\bduplicate$/, "the preview ends with the entry text, on one line");
     const attach = fixture.all("mountButton").findLast((item) => item.props.label === "Attach 2 items")!;
     const attaching = attach.props.onClick();
     await fixture.flush();

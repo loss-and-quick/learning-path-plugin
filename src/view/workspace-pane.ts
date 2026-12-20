@@ -230,6 +230,14 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Markdown reduced to one readable preview line: heading markers dropped and
+ * whitespace collapsed (HTML would collapse the newlines anyway), then cut on
+ * the limit with an ellipsis. */
+function previewExcerpt(markdown: string, max = 200): string {
+  const text = markdown.replace(/^#{1,6}\s*/gm, "").replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
+}
+
 export function createWorkspacePane(
   ctx: PluginFrontendContext,
   container: HTMLElement,
@@ -677,20 +685,24 @@ export function createWorkspacePane(
           input.type = "checkbox";
           input.checked = !duplicate;
           input.disabled = duplicate;
-          const excerpt = entry.markdown.slice(0, 200);
-          label.append(input, element(content.ownerDocument, "span", undefined, `${entry.title} (${new TextEncoder().encode(entry.markdown).byteLength} bytes)${duplicate ? " — duplicate, skipped" : ""}`), element(content.ownerDocument, "small", "lp-muted", `${entry.source?.url ?? ""} ${entry.attribution?.credit ?? ""} ${excerpt}`));
+          const meta = [entry.source?.url, entry.attribution?.credit].filter(Boolean).join(" ");
+          label.append(input, element(content.ownerDocument, "span", undefined, `${entry.title} (${new TextEncoder().encode(entry.markdown).byteLength} bytes)${duplicate ? " — duplicate, skipped" : ""}`), element(content.ownerDocument, "small", "lp-muted", `${meta ? `${meta} ` : ""}${previewExcerpt(entry.markdown)}`));
           root.append(label);
           rows.push({ input, duplicate });
         }
         const warning = element(content.ownerDocument, "p", "lp-dialog-error");
         const actions = element(content.ownerDocument, "span", "lp-button-host");
         root.append(warning, problem, actions);
+        let completed = false;
         nativeButton(actions, "Cancel", close, { variant: "ghost", size: "sm" });
         content.append(root);
         const confirm = ctx.ui.mountButton(actions, {
           label: `Attach ${rows.filter((row) => row.input.checked).length} items`, variant: "default", size: "sm",
           disabled: pathMismatch || !targetNode,
           onClick: async () => {
+            // The same control turns into "Done" after the import: it must
+            // close the dialog, never run the attach loop a second time.
+            if (completed) { close(); return; }
             const selected = pkg.entries.filter((_entry, index) => rows[index]!.input.checked);
             if (selected.length === 0) { warning.textContent = "Select at least one entry."; return; }
             confirm.update({ disabled: true, label: "Attaching…" });
@@ -705,11 +717,13 @@ export function createWorkspacePane(
             if (contentSignal.aborted || signal.aborted || disposed) return;
             if (failed.length > 0) warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}; failed ${failed.length}: ${failed.join("; ")}`;
             else warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}.`;
+            completed = true;
+            for (const row of rows) row.input.disabled = true;
             confirm.update({ disabled: false, label: "Done" });
           },
         }, { signal: contentSignal });
         dialogHandles.push(confirm);
-        rows.forEach((row) => row.input.addEventListener("change", () => confirm.update({ label: `Attach ${rows.filter((candidate) => candidate.input.checked).length} items` }), { signal: contentSignal }));
+        rows.forEach((row) => row.input.addEventListener("change", () => { if (!completed) confirm.update({ label: `Attach ${rows.filter((candidate) => candidate.input.checked).length} items` }); }, { signal: contentSignal }));
         return () => { confirm.dispose(); dialogHandles = dialogHandles.filter((handle) => handle !== confirm); root.remove(); };
       },
     }, { signal });

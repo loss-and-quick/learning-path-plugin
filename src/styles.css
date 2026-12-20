@@ -187,7 +187,6 @@
   min-height: 0;
   max-height: inherit;
   overflow-y: auto;
-  padding: clamp(10px, 1.5vw, 16px);
 }
 
 /* Drag grip on the window's left edge (right edge is anchored to the hub):
@@ -228,11 +227,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px 8px;
-  padding: 0 0 6px;
+  padding: clamp(10px, 1.5vw, 16px) clamp(10px, 1.5vw, 16px) 6px;
   background: var(--card, var(--background));
   z-index: 1;
   max-height: 4rem;
-  transition: max-height 160ms ease, padding 160ms ease, opacity 160ms ease;
+  transition: max-height 160ms ease, padding-bottom 160ms ease, padding-top 160ms ease, opacity 160ms ease;
   /* The bar's empty space is the window's move handle (its tabs, buttons
      and grip keep their own cursors); touch drags move the window, never
      the page behind it. */
@@ -291,6 +290,7 @@
  * squatting over the details; scrolling up brings it back. */
 .lp-inspector-bar.lp-inspector-bar-hidden {
   max-height: 0;
+  padding-top: 0;
   padding-bottom: 0;
   opacity: 0;
   overflow: hidden;
@@ -305,6 +305,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 0 clamp(10px, 1.5vw, 16px) clamp(10px, 1.5vw, 16px);
 }
 
 .lp-workspace-body[hidden] {
@@ -468,6 +469,7 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  padding: 0 clamp(10px, 1.5vw, 16px) clamp(10px, 1.5vw, 16px);
 }
 
 .lp-inspector-content[hidden] {

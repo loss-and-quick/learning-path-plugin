@@ -835,6 +835,9 @@ test("the floating details auto-hide their title bar on scroll and expand on dem
     const scroller = pane.querySelector<HTMLElement>(".lp-inspector-scroll")!;
     const bar = pane.querySelector<HTMLElement>(".lp-inspector-bar")!;
     assert.ok(pane.querySelector(".lp-inspector-grip"), "the frame exposes a resize grip");
+    assert.equal(scroller.firstElementChild, bar, "the sticky bar is the scroller's first child");
+    assert.ok(scroller.querySelector(":scope > .lp-inspector-content"), "details content follows the bar");
+    assert.ok(scroller.querySelector(":scope > .lp-workspace-body"), "workspace content shares the scroller");
     assert.ok(!bar.classList.contains("lp-inspector-bar-hidden"), "the bar starts visible");
 
     // Scrolling down past the threshold fades the bar out of the way…

@@ -134,7 +134,7 @@ test("one path hides the overview and redundant header selector", async () => {
     assert.equal(fixture.root.querySelector<HTMLElement>(".lp-path-field")?.hidden, true);
     const manage = fixture.all("mountButton").find((entry) => entry.props.label === "Manage path");
     assert.ok(manage, "one path keeps its management action reachable");
-    assert.equal(manage?.props.hidden, false);
+    assert.equal(manage?.container.style.display, "", "the Manage path host is visible for one path");
   } finally {
     fixture.restore();
   }

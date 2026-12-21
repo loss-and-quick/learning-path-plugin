@@ -80,6 +80,33 @@ function pointerEvent(
   return event;
 }
 
+/** A DOMRect literal for geometry stubs: the test host has no layout engine. */
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON() {},
+  } as DOMRect;
+}
+
+/** The test host has no real viewport: stub its measured size like a browser. */
+function setViewport(view: Window, width: number, height: number): void {
+  Object.defineProperty(view, "innerWidth", { configurable: true, value: width });
+  Object.defineProperty(view, "innerHeight", { configurable: true, value: height });
+}
+
+function fireWindow(view: Window, type: string): void {
+  const event = view.document.createEvent("Event");
+  event.initEvent(type, false, false);
+  view.dispatchEvent(event);
+}
+
 async function mounted(fixture: ViewFixture): Promise<HTMLElement> {
   const container = fixture.root;
   fixture.context.signal.addEventListener("abort", () => container.replaceChildren());
@@ -1363,6 +1390,160 @@ test("the floating window stays below host chrome that is stuck over the scrolli
     assert.equal(pane.style.top, "68px", "scrolling keeps the window under the stuck header");
   } finally {
     fixture.restore();
+  }
+});
+
+test("the floating window stays clear of the Architect and docks in flow on a narrow hub", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    conversations: [snapshot("chat-architect")],
+  });
+  try {
+    const doc = fixture.root.ownerDocument;
+    const view = doc.defaultView as Window;
+    setViewport(view, 1400, 900);
+
+    await mounted(fixture);
+    const hub = fixture.root.querySelector<HTMLElement>(".lp-hub")!;
+    hub.getBoundingClientRect = () => rect(100, 100, 1200, 800);
+    fireWindow(view, "resize");
+    // Open the Architect conversation: the window must not sit over it.
+    const refine = liveButtons(fixture).find((button) => button.props.label === "Edit selected path")!;
+    await refine.props.onClick();
+    await fixture.flush();
+    const architect = fixture.root.querySelector<HTMLElement>(".lp-architect-pane")!;
+    assert.equal(architect.hidden, false, "the Architect conversation is open");
+    const pane = fixture.root.querySelector<HTMLElement>(".lp-inspector-pane")!;
+    assert.equal(pane.style.left, "100px", "the window anchors at the hub's left edge, over the roadmap");
+    assert.equal(pane.style.width, "590px", "half the hub, like the roadmap column");
+    const paneRight = Number.parseFloat(pane.style.left) + Number.parseFloat(pane.style.width);
+    assert.ok(
+      paneRight <= 100 + 600,
+      `the window (right edge ${paneRight}) stays left of the Architect column`,
+    );
+
+    // Dragging right cannot push it over the Architect either.
+    const bar = pane.querySelector<HTMLElement>(".lp-inspector-bar")!;
+    bar.dispatchEvent(pointerEvent(doc, "pointerdown", { pointerId: 31, clientX: 200, clientY: 20, button: 0 }));
+    bar.dispatchEvent(pointerEvent(doc, "pointermove", { pointerId: 31, clientX: 700, clientY: 20 }));
+    bar.dispatchEvent(pointerEvent(doc, "pointerup", { pointerId: 31 }));
+    const draggedRight = Number.parseFloat(pane.style.left) + Number.parseFloat(pane.style.width);
+    assert.ok(
+      draggedRight <= 100 + 600,
+      `a drag (right edge ${draggedRight}) still stays left of the Architect`,
+    );
+    assert.equal(pane.style.left, "110px", "the drag is clamped to the roadmap half");
+
+    // Narrow viewport: the body stacks, so the window docks in normal flow.
+    setViewport(view, 800, 900);
+    fireWindow(view, "resize");
+    assert.ok(pane.classList.contains("lp-inspector-docked"), "a narrow hub docks the window");
+    assert.equal(pane.style.left, "", "docked geometry comes from the stylesheet, not inline pixels");
+    assert.equal(pane.style.top, "");
+    assert.equal(pane.style.width, "");
+
+    // Back to wide: the floating geometry returns, still clear of the Architect.
+    setViewport(view, 1400, 900);
+    fireWindow(view, "resize");
+    assert.ok(!pane.classList.contains("lp-inspector-docked"));
+    assert.ok(
+      Number.parseFloat(pane.style.left) + Number.parseFloat(pane.style.width) <= 700,
+      "the floating window comes back on the roadmap side",
+    );
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a short viewport clamps the window inside the screen and expanded fills the hub", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({ paths: [path] });
+  try {
+    const doc = fixture.root.ownerDocument;
+    const view = doc.defaultView as Window;
+    setViewport(view, 1400, 300);
+
+    await mounted(fixture);
+    const hub = fixture.root.querySelector<HTMLElement>(".lp-hub")!;
+    hub.getBoundingClientRect = () => rect(120, 80, 1100, 500);
+    fireWindow(view, "resize");
+    const pane = fixture.root.querySelector<HTMLElement>(".lp-inspector-pane")!;
+    assert.equal(pane.style.top, "12px", "the pin is the margin when it already fits");
+    assert.equal(
+      pane.style.getPropertyValue("--lp-inspector-available-height"),
+      "276px",
+      "the CSS height cap is fed the space left below the pin (300 - 12 - 12)",
+    );
+
+    // Drag far down: the offset is clamped so a usable body stays on screen.
+    const bar = pane.querySelector<HTMLElement>(".lp-inspector-bar")!;
+    bar.dispatchEvent(pointerEvent(doc, "pointerdown", { pointerId: 21, clientX: 300, clientY: 20, button: 0 }));
+    bar.dispatchEvent(pointerEvent(doc, "pointermove", { pointerId: 21, clientX: 300, clientY: 900 }));
+    bar.dispatchEvent(pointerEvent(doc, "pointerup", { pointerId: 21 }));
+    assert.equal(pane.style.top, "128px", "at most 160px of window stays on screen (300 - 12 - 160)");
+
+    // A shorter viewport re-clamps the remembered offset on resize.
+    setViewport(view, 1400, 200);
+    fireWindow(view, "resize");
+    assert.equal(pane.style.top, "28px", "the sticky offset shrinks with the viewport (200 - 12 - 160)");
+    assert.equal(pane.style.getPropertyValue("--lp-inspector-available-height"), "160px");
+
+    // Expanded keeps the clamped pin and fills the hub's own box, not the viewport.
+    const expand = liveButtons(fixture).find((button) => button.props.label === "Expand")!;
+    await expand.props.onClick();
+    assert.equal(pane.style.top, "12px", "expanded starts at the same pin");
+    assert.equal(pane.style.left, "120px", "expanded aligns with the hub's left edge");
+    assert.equal(pane.style.width, "1100px", "expanded spans the hub, not the viewport");
+    assert.equal(pane.style.getPropertyValue("--lp-inspector-available-height"), "");
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a container ResizeObserver re-pins the window and is disconnected on unmount", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({ paths: [path] });
+  const observed: Element[] = [];
+  let callback: (() => void) | undefined;
+  let disconnected = 0;
+  class FakeResizeObserver {
+    constructor(observeCallback: () => void) {
+      callback = observeCallback;
+    }
+    observe(target: Element): void {
+      observed.push(target);
+    }
+    unobserve(): void {}
+    disconnect(): void {
+      disconnected += 1;
+    }
+  }
+  const view = fixture.root.ownerDocument.defaultView as unknown as { ResizeObserver?: unknown };
+  view.ResizeObserver = FakeResizeObserver;
+  let restored = false;
+  try {
+    const doc = fixture.root.ownerDocument;
+    setViewport(doc.defaultView as Window, 1400, 900);
+
+    await mounted(fixture);
+    const hub = fixture.root.querySelector<HTMLElement>(".lp-hub")!;
+    assert.ok(observed.includes(hub), "the hub container is observed");
+    const pane = fixture.root.querySelector<HTMLElement>(".lp-inspector-pane")!;
+    assert.ok(!pane.classList.contains("lp-inspector-docked"));
+
+    // A host resize that narrows the container docks the window.
+    setViewport(doc.defaultView as Window, 800, 900);
+    assert.ok(callback, "the observer callback is wired");
+    callback();
+    assert.ok(pane.classList.contains("lp-inspector-docked"), "a container resize re-runs the geometry");
+
+    fixture.restore();
+    restored = true;
+    assert.equal(disconnected, 1, "the observer is released with the view");
+  } finally {
+    view.ResizeObserver = undefined;
+    if (!restored) fixture.restore();
   }
 });
 

@@ -100,7 +100,13 @@
   font-size: 0.8rem;
   color: var(--muted-foreground, var(--foreground));
   background: var(--muted, rgba(127, 127, 127, 0.12));
-  white-space: nowrap;
+  /* Long counts must wrap inside the pill instead of pushing the header
+     wider than the viewport. */
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 .lp-hub-error {
@@ -116,7 +122,9 @@
 /* Layout ------------------------------------------------------------------ */
 
 /* Two equal columns: the roadmap and the Architect conversation both live in
- * half the hub, and the floating inspector overlays exactly the right half. */
+ * half the hub. The floating inspector keeps to the roadmap half while the
+ * Architect is open (the right half only when it is closed), and docks below
+ * the body on a narrow hub. */
 .lp-hub-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -126,6 +134,8 @@
 }
 
 @media (max-width: 1100px) {
+  /* Keep in sync with HUB_STACK_BREAKPOINT in path-hub.ts: the body stacks and
+     the detailed view docks at the same width. */
   .lp-hub-body {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -136,14 +146,14 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* The detailed view floats over the hub's right half, pinned to the top of
- * the learner's viewport (top, left and width are set from measured rects,
- * so it hangs under the header while that is on screen and sits flush at the
- * viewport top once scrolled past): it never takes the full window height,
- * and casts its own shadow over the roadmap it overlays. The declared top
- * and right are only fallbacks until the first measurement lands. The frame
- * itself never scrolls — an inner scroller owns the overflow — so the drag
- * grip can hug the frame's left edge without scrolling with the content. */
+/* The detailed view floats over the hub, pinned to the top of the learner's
+ * viewport (top, left and width are set from measured rects, so it hangs
+ * under the header while that is on screen and sits flush at the viewport top
+ * once scrolled past): it never takes the full window height, and casts its
+ * own shadow over the roadmap it overlays. The declared top and right are
+ * only fallbacks until the first measurement lands. The frame itself never
+ * scrolls — an inner scroller owns the overflow — so the drag grip can hug
+ * the frame's left edge without scrolling with the content. */
 .lp-inspector-pane {
   position: fixed;
   top: 12px;
@@ -152,7 +162,7 @@
   display: flex;
   flex-direction: column;
   width: calc(50% - 10px);
-  max-height: min(72vh, 44rem);
+  max-height: min(72vh, 44rem, var(--lp-inspector-available-height, 100vh));
   border: 1px solid var(--border, #e4e4e7);
   border-radius: 10px;
   background: var(--card, var(--background));
@@ -179,6 +189,26 @@
   display: none;
 }
 
+/* Narrow hub: the body stacks, so the window docks in normal flow under it
+ * (path-hub.ts clears its fixed geometry) instead of covering the roadmap and
+ * the Architect conversation. Nothing is draggable or resizable in flow. */
+.lp-inspector-pane.lp-inspector-docked {
+  position: static;
+  width: auto;
+  max-height: none;
+  margin-top: 4px;
+  box-shadow: none;
+  z-index: auto;
+}
+
+.lp-inspector-pane.lp-inspector-docked .lp-inspector-grip {
+  display: none;
+}
+
+.lp-inspector-pane.lp-inspector-docked .lp-inspector-scroll {
+  max-height: min(70vh, 40rem);
+}
+
 .lp-inspector-pane[hidden] {
   display: none;
 }
@@ -196,13 +226,14 @@
 }
 
 /* Drag grip on the window's left edge (right edge is anchored to the hub):
- * a slim visible pill on hover/active, half inside the frame border. */
+ * a slim visible pill on hover/active, fully inside the frame so it stays
+ * reachable when the window hugs the viewport's left edge. */
 .lp-inspector-grip {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -6px;
-  width: 14px;
+  left: 0;
+  width: 12px;
   cursor: ew-resize;
   touch-action: none;
   z-index: 3;
@@ -211,7 +242,7 @@
 .lp-inspector-grip::after {
   content: "";
   position: absolute;
-  left: 5px;
+  left: 3px;
   top: 50%;
   width: 3px;
   height: 44px;
@@ -1316,6 +1347,12 @@ details.lp-chat-reasoning > summary {
   flex-direction: column;
   gap: 10px;
   min-width: min(28rem, 80vw);
+}
+
+/* The review sections toggle [hidden] while the flex display above would
+ * otherwise keep them in the flow. */
+.lp-session-dialog[hidden] {
+  display: none;
 }
 
 .lp-dialog-status {

@@ -587,6 +587,13 @@ export function mountPathHub(
   /** Breathing room between the window's top pin and whatever it pins under
    * (our own header, the host's stuck view header, the viewport edge). */
   const INSPECTOR_MARGIN = 12;
+  /** One breakpoint for the hub's layout, mirrored by the `max-width: 1100px`
+   * media query in styles.css: below it the body stacks and the detailed view
+   * docks in normal flow instead of floating over the content. */
+  const HUB_STACK_BREAKPOINT = 1100;
+  /** The floating window never collapses below these on a small viewport. */
+  const INSPECTOR_MIN_WIDTH = 280;
+  const INSPECTOR_MIN_HEIGHT = 160;
 
   /** The host's own view chrome — the header carrying the plugin's name that
    * stays visible while the view scrolls — is not ours to know by selector,
@@ -666,47 +673,125 @@ export function mountPathHub(
     );
   }
 
+  /** The viewport width as a browser measures it; a layout-less host (or one
+   * that has not attached the view yet) falls back to the hub's own edge. */
+  function measuredViewportWidth(view: Window, hubRect: DOMRect): number {
+    const width = view.innerWidth;
+    if (typeof width === "number" && width > 0) return width;
+    return hubRect.right;
+  }
+
+  function measuredViewportHeight(view: Window | null): number {
+    const height = view?.innerHeight;
+    return typeof height === "number" && height > 0 ? height : 0;
+  }
+
+  /** The pin the window starts from, clamped so a short viewport still leaves
+   * a usable window on screen instead of pushing its bar above the fold. */
+  function inspectorBaseTop(): number {
+    const pinned = pinnedTopUnderHeaders();
+    const height = measuredViewportHeight(document.defaultView);
+    if (height === 0) return pinned;
+    const maxTop = Math.max(INSPECTOR_MARGIN, height - INSPECTOR_MIN_HEIGHT - INSPECTOR_MARGIN);
+    return Math.min(pinned, maxTop);
+  }
+
+  /** Default horizontal anchor: over the roadmap, never over the Architect
+   * conversation while it is open; the right half only when it is hidden. */
+  function inspectorDefaultLeft(hubRect: DOMRect, width: number): number {
+    return architectContainer.hidden ? hubRect.right - width : hubRect.left;
+  }
+
   /** Pin the floating window to the top of the learner's viewport, not the top
    * of the page: while the header is on screen the window hangs under it, and
    * once the view scrolls it stays below the host's standing view chrome (its
    * header rides above the plugin's scrolling region) instead of jumping to the
    * viewport top. Left and width come from the hub's measured rect so the
-   * window keeps floating over the hub's right half wherever the view is
-   * scrolled. Expand fills the whole window too — the bottom edge is pinned
-   * while the top edge keeps the same measured pin, so the scroller and the
-   * ledger in it grow to the full height and the window's own bar never tucks
-   * under any header. Zero rects (jsdom, unattached hosts) leave the CSS
-   * fallbacks in charge instead of collapsing the pane. */
+   * window keeps floating over the hub wherever the view is scrolled, on the
+   * roadmap half while the Architect is open. Expand fills the whole window
+   * too — the bottom edge is pinned while the top edge keeps the same measured
+   * pin, so the scroller and the ledger in it grow to the full height and the
+   * window's own bar never tucks under any header. Zero rects (jsdom,
+   * unattached hosts) leave the CSS fallbacks in charge instead of collapsing
+   * the pane. */
   function positionInspector(): void {
     const view = document.defaultView;
     if (!view) return;
-    // Expanded covers everything: the class pins the bottom edge, and the top
-    // edge keeps the same measured pin — a dragged offset stands down.
-    if (inspectorExpanded) {
-      inspectorContainer.style.top = `${pinnedTopUnderHeaders()}px`;
-      const hubRect = root.getBoundingClientRect();
-      if (hubRect.width === 0) return;
-      const viewportWidth = view.innerWidth > 0 ? view.innerWidth : hubRect.right;
-      const width = Math.min(hubRect.width, viewportWidth);
-      inspectorContainer.style.width = `${width}px`;
-      inspectorContainer.style.left = `${Math.max(0, viewportWidth - width)}px`;
+    const hubRect = root.getBoundingClientRect();
+    const viewportWidth = measuredViewportWidth(view, hubRect);
+    const viewportHeight = measuredViewportHeight(view);
+
+    // Narrow hub: the body stacks, so a floating window would cover both the
+    // roadmap and the Architect conversation. Dock it in normal flow under
+    // them instead, and drop any geometry a wider layout left inline.
+    if (viewportWidth > 0 && viewportWidth <= HUB_STACK_BREAKPOINT) {
+      inspectorContainer.classList.add("lp-inspector-docked");
+      for (const property of ["top", "left", "width", "--lp-inspector-available-height"]) {
+        inspectorContainer.style.removeProperty(property);
+      }
       return;
     }
-    const pinnedTop = pinnedTopUnderHeaders();
-    inspectorContainer.style.top = `${pinnedTop + (inspectorOffset?.y ?? 0)}px`;
-    const hubRect = root.getBoundingClientRect();
+    inspectorContainer.classList.remove("lp-inspector-docked");
+
+    const baseTop = inspectorBaseTop();
+
+    // Expanded covers the hub: the class pins the bottom edge, and the top
+    // edge keeps the same measured pin (clamped for a short viewport) so the
+    // bar never tucks under a header. A dragged offset stands down.
+    if (inspectorExpanded) {
+      inspectorContainer.style.top = `${baseTop}px`;
+      inspectorContainer.style.removeProperty("--lp-inspector-available-height");
+      if (hubRect.width === 0) return;
+      const left = Math.max(0, hubRect.left);
+      const width = Math.max(0, Math.min(hubRect.width, viewportWidth - left));
+      inspectorContainer.style.width = `${width}px`;
+      inspectorContainer.style.left = `${left}px`;
+      return;
+    }
+
+    // The remembered vertical offset is re-clamped on every measurement, so
+    // a resize or a shorter viewport pulls the window back on screen.
+    const maxOffsetY =
+      viewportHeight > 0
+        ? Math.max(viewportHeight - baseTop - INSPECTOR_MIN_HEIGHT - INSPECTOR_MARGIN, 0)
+        : Number.MAX_SAFE_INTEGER;
+    const offsetY = Math.max(0, Math.min(inspectorOffset?.y ?? 0, maxOffsetY));
+    if (inspectorOffset) inspectorOffset.y = offsetY;
+    const top = baseTop + offsetY;
+    inspectorContainer.style.top = `${top}px`;
+    if (viewportHeight > 0) {
+      // Feed the CSS cap instead of replacing it: min(72vh, 44rem, available).
+      inspectorContainer.style.setProperty(
+        "--lp-inspector-available-height",
+        `${Math.max(viewportHeight - top - INSPECTOR_MARGIN, 0)}px`,
+      );
+    } else {
+      inspectorContainer.style.removeProperty("--lp-inspector-available-height");
+    }
+
     if (hubRect.width === 0) return;
-    const viewportWidth = view.innerWidth > 0 ? view.innerWidth : hubRect.right;
     const availableWidth = Math.max(Math.min(hubRect.width, viewportWidth), 0);
-    const defaultWidth = hubRect.width < 640 ? availableWidth : availableWidth / 2 - 10;
-    const width = Math.max(
-      Math.min(inspectorWidth ?? defaultWidth, availableWidth),
-      availableWidth === 0 ? 0 : Math.min(280, availableWidth),
+    const defaultWidth = Math.max(
+      availableWidth / 2 - 10,
+      Math.min(INSPECTOR_MIN_WIDTH, availableWidth),
     );
+    const requestedWidth = Math.max(
+      Math.min(inspectorWidth ?? defaultWidth, availableWidth),
+      Math.min(INSPECTOR_MIN_WIDTH, availableWidth),
+    );
+    // While the Architect is open the window keeps to its half, so it never
+    // covers the conversation (Expand is the explicit full-width choice).
+    const width = architectContainer.hidden
+      ? requestedWidth
+      : Math.min(requestedWidth, defaultWidth);
     inspectorContainer.style.width = `${width}px`;
-    const defaultLeft = hubRect.right - width;
-    const minLeft = 0;
-    const maxLeft = Math.max(minLeft, viewportWidth - width);
+    const defaultLeft = inspectorDefaultLeft(hubRect, width);
+    const minLeft = Math.max(0, hubRect.left);
+    const viewportMaxLeft = Math.max(minLeft, Math.min(viewportWidth, hubRect.right) - width);
+    const roadmapMaxLeft = Math.max(minLeft, hubRect.left + availableWidth / 2 - width);
+    const maxLeft = architectContainer.hidden
+      ? viewportMaxLeft
+      : Math.min(viewportMaxLeft, roadmapMaxLeft);
     const left = Math.max(Math.min(defaultLeft + (inspectorOffset?.x ?? 0), maxLeft), minLeft);
     if (inspectorOffset) inspectorOffset.x = left - defaultLeft;
     inspectorContainer.style.left = `${left}px`;
@@ -747,18 +832,21 @@ export function mountPathHub(
     const onMove = (move: PointerEvent): void => {
       if (move.pointerId !== event.pointerId) return;
       const view = document.defaultView;
-      const height = view?.innerHeight ?? 0;
-      const pinnedTop = pinnedTopUnderHeaders();
+      const height = measuredViewportHeight(view);
+      const pinnedTop = inspectorBaseTop();
       // The header pin is the drag floor: the window may move anywhere below
       // it, but never tuck under a header on the way up.
       const minY = 0;
-      const maxY = height > 0 ? Math.max(height - 96 - pinnedTop, minY) : Number.MAX_SAFE_INTEGER;
+      const maxY =
+        height > 0
+          ? Math.max(height - INSPECTOR_MIN_HEIGHT - pinnedTop, minY)
+          : Number.MAX_SAFE_INTEGER;
       const hubRect = root.getBoundingClientRect();
-      const viewportWidth = view?.innerWidth ?? hubRect.right;
-      const width = inspectorContainer.getBoundingClientRect().width || inspectorContainer.offsetWidth;
-      const defaultLeft = hubRect.right - width;
-      const minLeft = 0;
-      const maxLeft = Math.max(minLeft, viewportWidth - width);
+      const viewportWidth = view ? measuredViewportWidth(view, hubRect) : hubRect.right;
+      const width = inspectorContainer.getBoundingClientRect().width || inspectorContainer.offsetWidth || 0;
+      const defaultLeft = inspectorDefaultLeft(hubRect, width);
+      const minLeft = Math.max(0, hubRect.left);
+      const maxLeft = Math.max(minLeft, Math.min(viewportWidth, hubRect.right) - width);
       const requestedLeft = defaultLeft + startOffset.x + (move.clientX - startX);
       const left = Math.max(Math.min(requestedLeft, maxLeft), minLeft);
       inspectorOffset = {
@@ -792,19 +880,23 @@ export function mountPathHub(
     if (signal.aborted || disposed || inspectorExpanded) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     event.preventDefault();
-    inspectorGrip.setPointerCapture(event.pointerId);
+    try {
+      inspectorGrip.setPointerCapture(event.pointerId);
+    } catch {
+      // Hosts without pointer capture still get the listener-based drag.
+    }
     const startX = event.clientX;
-    const startWidth = inspectorContainer.getBoundingClientRect().width;
+    const startWidth = inspectorContainer.getBoundingClientRect().width || inspectorContainer.offsetWidth || 0;
     const onMove = (move: PointerEvent): void => {
       if (move.pointerId !== event.pointerId) return;
       const hubRect = root.getBoundingClientRect();
       const view = document.defaultView;
       const availableWidth = Math.max(
-        Math.min(hubRect.width, view?.innerWidth ?? hubRect.width),
+        Math.min(hubRect.width, view ? measuredViewportWidth(view, hubRect) : hubRect.right),
         0,
       );
       inspectorWidth = Math.max(
-        availableWidth === 0 ? 0 : Math.min(280, availableWidth),
+        availableWidth === 0 ? 0 : Math.min(INSPECTOR_MIN_WIDTH, availableWidth),
         Math.min(startWidth + (startX - move.clientX), availableWidth),
       );
       positionInspector();
@@ -846,7 +938,10 @@ export function mountPathHub(
     }
     if (visible) {
       positionInspector();
-      if (wasHidden) {
+      // A docked window is part of the page flow; stealing focus on load
+      // would scroll the learner past the roadmap. Only the floating window
+      // takes focus when it opens.
+      if (wasHidden && !inspectorContainer.classList.contains("lp-inspector-docked")) {
         try {
           inspectorContainer.focus();
         } catch {
@@ -912,6 +1007,9 @@ export function mountPathHub(
     // With the Architect pane closed, the path roadmap owns the whole
     // section instead of an empty second grid column.
     body.classList.toggle("lp-hub-body-single", architectContainer.hidden);
+    // Opening or closing the Architect changes which half the floating window
+    // may cover: re-anchor now instead of on the next content render.
+    if (!inspectorContainer.hidden) positionInspector();
   }
 
   function renderAll(): void {
@@ -1648,6 +1746,25 @@ export function mountPathHub(
   if (defaultView) defaultView.addEventListener("resize", onViewChange);
   document.addEventListener("scroll", onViewChange, { capture: true, passive: true });
 
+  // The geometry follows its container, not only the viewport: a host that
+  // resizes the view (a sidebar, a panel split) must re-pin the window too.
+  // The observer is optional; without one the resize/scroll listeners above
+  // are the fallback, and a host that cannot construct it must never break
+  // the mount.
+  let containerObserver: ResizeObserver | null = null;
+  try {
+    const Observer =
+      (defaultView as unknown as { ResizeObserver?: typeof ResizeObserver } | null)?.ResizeObserver ??
+      (typeof ResizeObserver === "function" ? ResizeObserver : undefined);
+    if (Observer) {
+      containerObserver = new Observer(() => onViewChange());
+      containerObserver.observe(root);
+      containerObserver.observe(header);
+    }
+  } catch {
+    containerObserver = null;
+  }
+
   const onAbort = (): void => {
     if (disposed) return;
     syncRestoreState();
@@ -1656,6 +1773,8 @@ export function mountPathHub(
     offNotification();
     offNavigation();
     offResync();
+    containerObserver?.disconnect();
+    containerObserver = null;
     if (defaultView) defaultView.removeEventListener("resize", onViewChange);
     document.removeEventListener("scroll", onViewChange, { capture: true });
     for (const handle of handles.reverse()) handle.dispose();

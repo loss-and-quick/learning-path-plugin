@@ -734,19 +734,19 @@ test("update_learning_path preserves an unchanged anchor link and drops it on a 
   assert.equal(rewrittenNode.sourceAnchor.locator, undefined);
 });
 
-test("update_learning_path moves and removes explicitly and refuses dangling references", async (t) => {
+test("update_learning_path moves and removes explicitly and refuses dangling references and learner state", async (t) => {
   const h = host(t);
   await startArchitectRun(h);
   await h.runTool("save_learning_path", rawPath());
   const read = async () => (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
 
   const moved = await h.runTool<ToolResult>("update_learning_path", {
-    operations: [{ op: "moveNode", nodeId: "n-bridge", toModuleId: "module-structure", afterNodeId: "n-holistic" }],
+    operations: [{ op: "moveNode", nodeId: "n-contrast", toModuleId: "module-structure", afterNodeId: "n-holistic" }],
   });
   assert.equal(moved.isError, undefined, moved.details?.error);
   let path = await read();
-  assert.deepEqual(path.modules[0].nodes.map((entry: any) => entry.id), ["n-holistic", "n-bridge", "n-concept", "n-skill"]);
-  assert.deepEqual(path.modules[1].nodes.map((entry: any) => entry.id), ["n-contrast", "n-checkpoint"]);
+  assert.deepEqual(path.modules[0].nodes.map((entry: any) => entry.id), ["n-holistic", "n-contrast", "n-concept", "n-skill"]);
+  assert.deepEqual(path.modules[1].nodes.map((entry: any) => entry.id), ["n-checkpoint", "n-bridge"]);
 
   // A node another node still recalls is refused, not silently pruned.
   const refused = await h.runTool<ToolResult>("update_learning_path", {
@@ -762,18 +762,64 @@ test("update_learning_path moves and removes explicitly and refuses dangling ref
   assert.equal(moduleRefused.isError, true);
   assert.match(moduleRefused.details.error, /still has 2 node\(s\)/);
 
+  // A node with learner history is refused instead of splicing that history away.
+  const stateRefused = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "removeNode", nodeId: "n-bridge" }],
+  });
+  assert.equal(stateRefused.isError, true);
+  assert.match(stateRefused.details.error, /learner state/);
+  assert.match(stateRefused.details.error, /progression "in_progress"/);
+  assert.match(stateRefused.details.error, /1 pivot suggestion/);
+  assert.match(stateRefused.details.error, /never deleted/);
+
+  // A pristine node is still removable; the module holding the stateful one is not.
   const removed = await h.runTool<ToolResult>("update_learning_path", {
-    operations: [
-      { op: "removeNode", nodeId: "n-checkpoint" },
-      { op: "removeNode", nodeId: "n-contrast" },
-      { op: "removeNode", nodeId: "n-bridge" },
-      { op: "removeModule", moduleId: "module-synthesis" },
-    ],
+    operations: [{ op: "removeNode", nodeId: "n-checkpoint" }],
   });
   assert.equal(removed.isError, undefined, removed.details?.error);
   path = await read();
-  assert.equal(path.modules.length, 1);
-  assert.equal(path.modules[0].nodes.length, 3);
+  assert.deepEqual(path.modules[1].nodes.map((entry: any) => entry.id), ["n-bridge"]);
+  const stillHeld = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "removeModule", moduleId: "module-synthesis" }],
+  });
+  assert.equal(stillHeld.isError, true);
+  assert.match(stillHeld.details.error, /still has 1 node\(s\)/);
+});
+
+test("removeNode refuses every kind of learner state and writes nothing", async (t) => {
+  const h = host(t);
+  await startArchitectRun(h);
+  const draft = rawPath();
+  const target = draft.modules[1].nodes[1];
+  assert.equal(target.id, "n-checkpoint");
+  Object.assign(target, {
+    progression: "consolidated",
+    childSessions: [{ chatId: "chat-native", kind: "teaching", createdAt: AT, label: "Teaching chat" }],
+    errors: [{ id: "err-checkpoint", category: "cue_failure", summary: "Missed the cue", resolved: false, createdAt: AT }],
+    pivotSuggestions: [{ id: "pivot-checkpoint", status: "pending", proposalType: "contrast", title: "Add contrast", rationale: "Why", createdAt: AT }],
+    artifactNote: "Learner note",
+  });
+  await h.runTool("save_learning_path", draft);
+  const refused = await h.runTool<ToolResult>("update_learning_path", {
+    operations: [{ op: "removeNode", nodeId: "n-checkpoint" }],
+  });
+  assert.equal(refused.isError, true);
+  for (const expected of [
+    /progression "consolidated"/,
+    /1 child session link/,
+    /chat-native/,
+    /1 error entry/,
+    /1 pivot suggestion/,
+    /an artifact note/,
+    /never deleted/,
+  ]) {
+    assert.match(refused.details.error, expected);
+  }
+  const after = (await h.call<{ path: any }>("paths.get", { id: "path-linear-algebra" })).path;
+  assert.ok(
+    after.modules[1].nodes.some((entry: any) => entry.id === "n-checkpoint"),
+    "the refused batch wrote nothing",
+  );
 });
 
 test("update_learning_path authorizes spine and anchor sources against the conversation", async (t) => {

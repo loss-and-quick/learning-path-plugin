@@ -24,13 +24,14 @@ export interface WorkspaceProposalItem {
   readonly nodeIds: readonly string[];
 }
 
-/** The staged payload carried in the tool result's details. `pathUpdatedAt`
- * pins the path revision the proposal was made against, so approval can reject
- * a proposal the path has outgrown. */
+/** The staged payload carried in the tool result's details. `pathRevision`
+ * fingerprints the path structure the proposal was made against, so approval
+ * can reject a proposal the path has outgrown without rejecting one that only
+ * saw ordinary learner progress. */
 export interface WorkspaceProposal {
   readonly pathId: string;
   readonly pathTitle: string;
-  readonly pathUpdatedAt: string;
+  readonly pathRevision: string;
   readonly items: readonly WorkspaceProposalItem[];
 }
 
@@ -45,7 +46,7 @@ function isProposal(value: unknown): value is WorkspaceProposal {
   return (
     typeof record.pathId === "string" &&
     typeof record.pathTitle === "string" &&
-    typeof record.pathUpdatedAt === "string" &&
+    typeof record.pathRevision === "string" &&
     Array.isArray(record.items) &&
     record.items.length > 0 &&
     record.items.every((item) => {

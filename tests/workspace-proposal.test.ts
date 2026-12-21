@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import type { PluginAgentSnapshot } from "learnharness-plugin-api";
 import { reviewableWorkspaceProposal } from "../src/workspace-proposal.ts";
+import { workspaceProposalRevision } from "../src/workspace-proposal-revision.ts";
 import type { WorkspaceProposal } from "../src/workspace-proposal.ts";
 import type { WorkspaceManifest } from "../src/domain.ts";
 import { openLearningPathStore } from "../src/store.ts";
@@ -58,7 +59,7 @@ function snapshot(messages: SnapshotMessage[], status: PluginAgentSnapshot["stat
 
 function proposal(items: WorkspaceProposal["items"] = [{ title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept"] }]): WorkspaceProposal {
   const path = makePath();
-  return { pathId: path.id, pathTitle: path.title, pathUpdatedAt: path.updatedAt, items };
+  return { pathId: path.id, pathTitle: path.title, pathRevision: workspaceProposalRevision(path), items };
 }
 
 /** A conversation that owns a real path, so the propose tool has a target. */
@@ -102,7 +103,10 @@ test("propose_workspace_items stages one proposal and writes nothing", async (t)
   assert.equal(result.isError, undefined);
   assert.equal(result.details.pathId, "path-linear-algebra");
   assert.equal(result.details.pathTitle, "Linear algebra from canon");
-  assert.equal(result.details.pathUpdatedAt, openLearningPathStore(h.dataDirectory).path("path-linear-algebra")!.updatedAt);
+  assert.equal(
+    result.details.pathRevision,
+    workspaceProposalRevision(openLearningPathStore(h.dataDirectory).path("path-linear-algebra")!),
+  );
   assert.deepEqual(result.details.items[0].nodeIds, ["n-concept", "n-skill"]);
   assert.match(result.content[0]!.text, /Nothing was filed/);
   const workspace = await h.call<{ workspace: WorkspaceManifest | null }>("workspace.list", { pathId: "path-linear-algebra" });
@@ -264,12 +268,83 @@ test("workspace.approveProposal rejects foreign, mismatched and superseded propo
   );
 });
 
+test("workspaceProposalRevision follows structure and anchors, not learner state", () => {
+  const path = makePath();
+  const baseline = workspaceProposalRevision(path);
+  const learned = rawPath();
+  learned.updatedAt = "2026-02-01T00:00:00.000Z";
+  learned.tags = ["exam:step-2"];
+  learned.folder = "exam/step-2";
+  learned.modules[0].nodes[0].progression = "consolidated";
+  learned.modules[0].nodes[0].childSessions = [
+    { chatId: "chat-native", kind: "teaching", createdAt: AT, label: "Teaching chat" },
+  ];
+  learned.modules[0].nodes[0].errors = [
+    { id: "err-new", category: "misconception", summary: "Summary", resolved: false, createdAt: AT },
+  ];
+  learned.modules[0].nodes[0].pivotSuggestions = [
+    { id: "pivot-new", status: "pending", proposalType: "skill", title: "Drill", rationale: "Rationale", createdAt: AT },
+  ];
+  learned.modules[0].nodes[0].artifactNote = "Learner note";
+  assert.equal(
+    workspaceProposalRevision(learned),
+    baseline,
+    "progress, errors, child-session links, pivots, notes and filing do not stale a proposal",
+  );
+
+  assert.notEqual(workspaceProposalRevision({ ...path, title: "Renamed" }), baseline, "path identity is revisioned");
+  const reanchored = rawPath();
+  reanchored.modules[0].nodes[0].sourceAnchor.chapter = "27";
+  assert.notEqual(workspaceProposalRevision(reanchored), baseline, "source anchors are revisioned");
+  const relinked = rawPath();
+  relinked.modules[0].nodes[1].interleavesNodeIds = [];
+  assert.notEqual(workspaceProposalRevision(relinked), baseline, "interleaving target links are revisioned");
+  const restructured = rawPath();
+  restructured.modules[1].nodes.pop();
+  assert.notEqual(workspaceProposalRevision(restructured), baseline, "node structure is revisioned");
+});
+
+test("workspace.approveProposal files a proposal after learner-state writes", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-learner-state");
+  const before = openLearningPathStore(h.dataDirectory).path("path-linear-algebra")!.updatedAt;
+  await h.call("paths.updateNode", {
+    pathId: "path-linear-algebra",
+    nodeId: "n-concept",
+    progression: "consolidated",
+  });
+  await h.call("errors.update", {
+    pathId: "path-linear-algebra",
+    nodeId: "n-skill",
+    errorId: "err-skill",
+    resolved: true,
+  });
+  await h.call("pivots.resolve", {
+    pathId: "path-linear-algebra",
+    nodeId: "n-skill",
+    pivotId: "pivot-skill",
+    action: "dismiss",
+  });
+  assert.notEqual(
+    openLearningPathStore(h.dataDirectory).path("path-linear-algebra")!.updatedAt,
+    before,
+    "the learner-state writes really moved updatedAt",
+  );
+  const approved = await h.call<{ filed: number }>("workspace.approveProposal", {
+    id: chatId,
+    toolCallId: "proposal-learner-state",
+  });
+  assert.equal(approved.filed, 1);
+});
+
 test("workspace.approveProposal re-validates path ownership, freshness and node ids", async (t) => {
   const h = createHost();
   t.after(() => h.close());
   const chatId = await conversationWithPath(h);
 
-  // A proposal the path has outgrown: any path write changes updatedAt.
+  // A proposal the path has outgrown: a structural path write invalidates it.
   await stage(h, chatId, "stale");
   await h.runTool("update_learning_path", { operations: [{ op: "setPathMeta", title: "Renamed" }] });
   await assert.rejects(

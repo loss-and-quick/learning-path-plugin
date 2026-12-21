@@ -39,6 +39,7 @@ import {
   MAX_PROPOSED_WORKSPACE_ITEMS,
   PROPOSE_WORKSPACE_ITEMS_TOOL,
 } from "./workspace-proposal.ts";
+import { workspaceProposalRevision } from "./workspace-proposal-revision.ts";
 import type { WorkspaceProposal, WorkspaceProposalItem } from "./workspace-proposal.ts";
 import { buildArchitectSystemPrompt } from "./framework.ts";
 import {
@@ -905,6 +906,22 @@ const relocateNode = (
   target.nodes.splice(index, 0, node);
 };
 
+/** Learner-owned history a node carries. The Architect never deletes it, so a
+ * removeNode that would is refused instead of silently spliced away. */
+const learnerStateOn = (node: MutableNode): string[] => {
+  const state: string[] = [];
+  if (node.progression !== "unstarted") state.push(`progression "${node.progression}"`);
+  if (node.childSessions.length > 0) {
+    state.push(
+      `${node.childSessions.length} child session link(s) (${node.childSessions.map((session) => session.chatId).join(", ")})`,
+    );
+  }
+  if (node.errors.length > 0) state.push(`${node.errors.length} error entr${node.errors.length === 1 ? "y" : "ies"}`);
+  if (node.pivotSuggestions.length > 0) state.push(`${node.pivotSuggestions.length} pivot suggestion(s)`);
+  if (node.artifactNote !== undefined) state.push("an artifact note");
+  return state;
+};
+
 /** Apply one operation to the working path; a bad id throws a DraftError that
  * names it, so the tool reports instead of writing a half-applied batch. */
 const applyUpdateOperation = (path: MutablePath, raw: unknown, label: string): void => {
@@ -1068,6 +1085,14 @@ const applyUpdateOperation = (path: MutablePath, raw: unknown, label: string): v
       if (pivotHosts.length > 0) {
         throw new DraftError(
           `${at}: node "${nodeId}" is recorded as an accepted pivot on ${shortIds(pivotHosts)} and cannot be removed.`,
+        );
+      }
+      const learnerState = learnerStateOn(located.node);
+      if (learnerState.length > 0) {
+        throw new DraftError(
+          `${at}: node "${nodeId}" carries learner state (${learnerState.join(", ")}) and cannot be removed. ` +
+            "Removing it would drop that history; its child chats are native conversations and are never deleted. " +
+            "Keep the node, or archive or transfer its learner state first.",
         );
       }
       located.module.nodes.splice(located.index, 1);
@@ -1329,7 +1354,7 @@ function proposeWorkspaceItemsTool(
       const proposal: WorkspaceProposal = {
         pathId: path.id,
         pathTitle: path.title,
-        pathUpdatedAt: path.updatedAt,
+        pathRevision: workspaceProposalRevision(path),
         items,
       };
       return textResult(

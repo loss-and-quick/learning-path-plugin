@@ -22,6 +22,7 @@ import { isRecord } from "./store-format.ts";
 import type { ChatPathPreview, PathSummary } from "./session-types.ts";
 import { CHAT_PATH_ARCHITECT_ID, reviewableChatPath } from "./chat-to-path.ts";
 import { reviewableWorkspaceProposal } from "./workspace-proposal.ts";
+import { workspaceProposalRevision } from "./workspace-proposal-revision.ts";
 import type {
   ModelCatalogResponse,
   PluginAgentDefinition,
@@ -1274,7 +1275,7 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
         "This workspace proposal's learning path is no longer owned by the Architect conversation. Ask the Architect for a new proposal.",
       );
     }
-    if (path.updatedAt !== proposal.pathUpdatedAt) {
+    if (workspaceProposalRevision(path) !== proposal.pathRevision) {
       throw new Error(
         "This workspace proposal is out of date: the learning path changed after it was proposed. Ask the Architect for a new proposal.",
       );

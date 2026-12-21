@@ -14,6 +14,7 @@ import { AT, makePath, rawPath } from "./fixtures.ts";
 import { createHost, startArchitectRun } from "./host.ts";
 import type { TestHost } from "./host.ts";
 import { createViewFixture, makeConversation } from "./view-host.ts";
+import { clearArchitectReviewMemory } from "../src/view/architect-pane.ts";
 
 interface ToolResult {
   content: { type: string; text: string }[];
@@ -413,6 +414,9 @@ test("the Architect pane reviews a workspace proposal, dismisses it without writ
     assert.match(text(), /Practice set/);
     assert.match(text(), /grounds Node n-concept/);
     assert.match(text(), /grounds Node n-skill/);
+    const previews = fixture.all("mountMarkdown").map((record) => record.props.text);
+    assert.ok(previews.includes("# Chapter 1"), "each proposed item previews its actual content");
+    assert.ok(previews.includes("# Practice"));
 
     const dismiss = fixture.findLast("mountButton", (entry) => entry.props.label === "Dismiss");
     await dismiss.props.onClick();
@@ -441,6 +445,61 @@ test("the Architect pane reviews a workspace proposal, dismisses it without writ
       "an approved proposal offers no second approval",
     );
   } finally {
+    fixture.restore();
+  }
+});
+
+test("a dismissed or approved workspace proposal stays resolved across a Path Hub remount", async () => {
+  clearArchitectReviewMemory();
+  const path = { ...makePath(), architectChatId: "chat-architect" };
+  const staged = proposal([{ title: "Chapter 1", markdown: "# Chapter 1", nodeIds: ["n-concept"] }]);
+  const fixture = createViewFixture({
+    paths: [path],
+    conversations: [
+      makeConversation("chat-architect", {
+        messages: [user("Design the path."), proposalResult("proposal-remount", staged)],
+      }),
+    ],
+  });
+  const originalCall = fixture.context.call.bind(fixture.context);
+  fixture.context.call = ((name: string, input?: unknown) => {
+    if (name === "workspace.approveProposal") return Promise.resolve({ filed: 1 });
+    return originalCall(name, input);
+  }) as typeof fixture.context.call;
+  const mount = () => mountPathHub(fixture.context, fixture.root, fixture.context.signal);
+  const text = () => fixture.root.textContent ?? "";
+  try {
+    let unmount = mount();
+    await fixture.flush();
+    await fixture.flush();
+    assert.match(text(), /Review proposed workspace items/);
+    await fixture.findLast("mountButton", (entry) => entry.props.label === "Dismiss").props.onClick();
+    await fixture.flush();
+    assert.doesNotMatch(text(), /Review proposed workspace items/);
+
+    unmount();
+    unmount = mount();
+    await fixture.flush();
+    await fixture.flush();
+    assert.doesNotMatch(text(), /Review proposed workspace items/, "the dismissal survives a remount");
+
+    const updated = structuredClone(fixture.conversations.get("chat-architect")!);
+    updated.messages = [...updated.messages, proposalResult("proposal-remount-2", staged)];
+    fixture.conversations.set("chat-architect", updated);
+    fixture.emit("architect-changed", { id: "chat-architect", kind: "state", status: "idle" });
+    await fixture.flush();
+    assert.match(text(), /Review proposed workspace items/, "a newer proposal is still reviewable");
+    await fixture.findLast("mountButton", (entry) => entry.props.label === "File 1 item in Workspace").props.onClick();
+    await fixture.flush();
+
+    unmount();
+    mount();
+    await fixture.flush();
+    await fixture.flush();
+    assert.doesNotMatch(text(), /File 1 item in Workspace/, "an approved proposal offers no second approval after a remount");
+    assert.match(text(), /already approved and filed/);
+  } finally {
+    clearArchitectReviewMemory();
     fixture.restore();
   }
 });

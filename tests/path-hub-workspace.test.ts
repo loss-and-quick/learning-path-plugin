@@ -742,11 +742,47 @@ test("Delete from the tree removes the item through the learner-filing RPC", asy
 
     nativeButtonIn(workspaceBody(fixture.root), "Delete").click();
     await fixture.flush();
+    const dialog = fixture.findLast("openDialog");
+    assert.match(String(dialog.props.title), /Delete “Feynman notes on vector spaces”\?/);
+    assert.match(dialog.contentContainer!.textContent ?? "", /content file/);
+    assert.match(dialog.contentContainer!.textContent ?? "", /cannot be undone/);
+    assert.equal(calls(fixture, "workspace.deleteItem").length, 0, "nothing is deleted before the confirmation");
+    await fixture
+      .findLast("mountButton", (record) => record.props.label === "Delete item")
+      .props.onClick();
+    await fixture.flush();
     await fixture.flush();
     const deleted = lastCall(fixture, "workspace.deleteItem");
     assert.ok(deleted);
     assert.equal(deleted.input.itemId, ITEM_ID);
     assert.match(workspaceBody(fixture.root).textContent ?? "", /No workspace items yet/);
+  } finally {
+    clearPathHubTarget();
+    fixture.restore();
+  }
+});
+
+test("keeping an item in the delete confirmation writes nothing", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    workspaceItems: [{ item: initialItem(), content: "body" }],
+  });
+  try {
+    await mounted(fixture);
+    selectRoadmapCard(fixture.root, "n-skill");
+    await fixture.flush();
+    await openLedgerTab(fixture);
+
+    nativeButtonIn(workspaceBody(fixture.root), "Delete").click();
+    await fixture.flush();
+    await fixture
+      .findLast("mountButton", (record) => record.props.label === "Keep item")
+      .props.onClick();
+    await fixture.flush();
+
+    assert.equal(calls(fixture, "workspace.deleteItem").length, 0, "Keep item cancels the deletion");
+    assert.equal(ledgerRows(fixture).length, 1, "the item is still listed");
   } finally {
     clearPathHubTarget();
     fixture.restore();
@@ -986,10 +1022,106 @@ test("several packages import one preview at a time", async () => {
 
     const latestTitle = () => String(fixture.all("openDialog").at(-1)?.props.title ?? "");
     assert.equal(latestTitle(), "Import package — First", "the first package previews alone");
-    nativeButtonIn(fixture.all("openDialog").at(-1)!.container, "Cancel").click();
+    // Closing the preview (not Cancel) moves on to the next package.
+    fixture.all("openDialog").at(-1)!.handle.dispose();
     await fixture.flush();
     await fixture.flush();
     assert.equal(latestTitle(), "Import package — Second", "the next package previews after the first closes");
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("Cancel stops the rest of a package batch", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    settings: { artifactDefaults: {}, companionAttachmentImportEnabled: true },
+  });
+  try {
+    await mounted(fixture);
+    selectRoadmapCard(fixture.root, "n-skill");
+    await openLedgerTab(fixture);
+    nativeButtonIn(workspaceBody(fixture.root), "Import package…").click();
+    const input = workspaceBody(fixture.root).querySelector<HTMLInputElement>('input[aria-label="Select companion attachment packages"]')!;
+    const pack = (label: string) => new File([JSON.stringify({ format: "learning-path.attachments", version: 1, producer: { id: "companion", label }, target: { pathId: path.id, nodeId: "n-skill" }, entries: [{ id: "entry-1", title: `${label} entry`, markdown: `# ${label}` }] })], `${label}.json`, { type: "application/json" });
+    Object.defineProperty(input, "files", { configurable: true, value: [pack("First"), pack("Second"), pack("Third")] });
+    fire(input, "change");
+    await fixture.flush();
+
+    const dialogs = () => fixture.all("openDialog").map((record) => String(record.props.title));
+    assert.deepEqual(dialogs(), ["Import package — First"]);
+    nativeButtonIn(fixture.all("openDialog").at(-1)!.container, "Cancel").click();
+    await fixture.flush();
+    await fixture.flush();
+    assert.deepEqual(dialogs(), [], "Cancel stops the queue instead of previewing the next package");
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a package for another path offers a switch instead of a dead end", async () => {
+  const path = makePath();
+  const other = { ...makePath(), id: "path-other", title: "Other path", goal: "Other goal", architectChatId: undefined };
+  const fixture = createViewFixture({
+    paths: [path, other],
+    settings: { artifactDefaults: {}, companionAttachmentImportEnabled: true },
+  });
+  try {
+    await mounted(fixture);
+    selectRoadmapCard(fixture.root, "n-skill");
+    await openLedgerTab(fixture);
+    nativeButtonIn(workspaceBody(fixture.root), "Import package…").click();
+    const input = workspaceBody(fixture.root).querySelector<HTMLInputElement>('input[aria-label="Select companion attachment packages"]')!;
+    const packageFile = new File([JSON.stringify({ format: "learning-path.attachments", version: 1, producer: { id: "companion", label: "Companion" }, target: { pathId: other.id, nodeId: "n-concept" }, entries: [{ id: "entry-1", title: "Elsewhere", markdown: "# elsewhere" }] })], "package.json", { type: "application/json" });
+    Object.defineProperty(input, "files", { configurable: true, value: [packageFile] });
+    fire(input, "change");
+    await fixture.flush();
+
+    const dialog = fixture.all("openDialog").at(-1)!;
+    assert.match(dialog.contentContainer!.textContent ?? "", /another learning path/);
+    const attach = fixture.all("mountButton").find((record) => String(record.props.label).startsWith("Attach "));
+    assert.equal(attach?.props.disabled, true, "nothing can be attached while the target path is not in view");
+    nativeButtonIn(dialog.container, "Switch to the package's path").click();
+    await fixture.flush();
+    await fixture.flush();
+
+    assert.equal(String(fixture.all("openDialog").at(-1)?.props.title ?? ""), "", "the preview closes after switching");
+    assert.match(fixture.root.textContent ?? "", /Other goal/, "the hub switched to the package's path");
+    assert.equal(calls(fixture, "workspace.saveSource").length, 0, "switching writes nothing");
+  } finally {
+    clearPathHubTarget();
+    fixture.restore();
+  }
+});
+
+test("Select all and Select none refresh the attach count", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({
+    paths: [path],
+    settings: { artifactDefaults: {}, companionAttachmentImportEnabled: true },
+  });
+  try {
+    await mounted(fixture);
+    selectRoadmapCard(fixture.root, "n-skill");
+    await openLedgerTab(fixture);
+    nativeButtonIn(workspaceBody(fixture.root), "Import package…").click();
+    const input = workspaceBody(fixture.root).querySelector<HTMLInputElement>('input[aria-label="Select companion attachment packages"]')!;
+    const packageFile = new File([JSON.stringify({ format: "learning-path.attachments", version: 1, producer: { id: "companion", label: "Companion" }, target: { pathId: path.id, nodeId: "n-skill" }, entries: [
+      { id: "entry-1", title: "First", markdown: "# first" },
+      { id: "entry-2", title: "Second", markdown: "# second" },
+    ] })], "package.json", { type: "application/json" });
+    Object.defineProperty(input, "files", { configurable: true, value: [packageFile] });
+    fire(input, "change");
+    await fixture.flush();
+
+    const dialog = fixture.all("openDialog").at(-1)!;
+    const attachLabel = () => fixture.all("mountButton").filter((record) => dialog.container.contains(record.container)).find((record) => /^Attach |^Done$/.test(String(record.props.label)))?.props.label;
+    assert.equal(attachLabel(), "Attach 2 items");
+    nativeButtonIn(dialog.container, "Select none").click();
+    assert.equal(attachLabel(), "Attach 0 items", "Select none refreshes the count at once");
+    nativeButtonIn(dialog.container, "Select all").click();
+    assert.equal(attachLabel(), "Attach 2 items", "Select all refreshes the count at once");
   } finally {
     fixture.restore();
   }

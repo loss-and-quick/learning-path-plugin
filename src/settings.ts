@@ -196,7 +196,7 @@ export function mountSettingsPage(
     document,
     root,
     "Path management",
-    "Deleting a path removes only this plugin's records and orphaned converted source files. Native LearnHarness chats and Knowledge Graph records are never deleted.",
+    "Deleting a path removes this plugin's path record, its workspace (every note, source entry and session artifact filed there) and any converted source files no surviving path uses. Native LearnHarness chats and Knowledge Graph records are never deleted.",
   );
   const pathsHost = element(document, "div", "lp-settings-paths");
   pathsSection.append(pathsHost);
@@ -507,7 +507,7 @@ export function mountSettingsPage(
                 ? ""
                 : ` ${result.retainedSources.length} source file(s) are still used by another path or Architect conversation.`);
         message =
-          `Deleted "${summary.title}". ${sources} ${result.preservedChats} native chat link(s) released; ` +
+          `Deleted "${summary.title}" and its workspace. ${sources} ${result.preservedChats} native chat link(s) released; ` +
           "native chats and Knowledge Graph records were not touched.";
       }
       await load();
@@ -531,8 +531,10 @@ export function mountSettingsPage(
               document,
               "p",
               "lp-dialog-text",
-              `This deletes the plugin's path record (${summary.moduleCount} module(s), ${summary.nodeCount} node(s)) ` +
-                "and any converted source files that no other path or Architect conversation uses.",
+              `This deletes the plugin's path record (${summary.moduleCount} module(s), ${summary.nodeCount} node(s)), ` +
+                "the path's workspace and everything filed in it (notes, source entries, session artifacts), " +
+                "and any converted source files that no other path or Architect conversation uses. " +
+                "This cannot be undone.",
             ),
           );
           content.append(

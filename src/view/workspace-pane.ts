@@ -69,6 +69,7 @@ import type {
 import type { DisposableHandle } from "../session-types.ts";
 import { DOCUMENT_LINK_REL, MAX_COMPANION_ATTACHMENT_PACKAGE_BYTES, parseCompanionAttachmentPackage, WORKSPACE_ITEM_KINDS } from "../domain.ts";
 import { findNode } from "../session-links.ts";
+import { requestPathHubTarget } from "../session-navigation.ts";
 
 export interface AddNoteInput {
   readonly title: string;
@@ -654,93 +655,108 @@ export function createWorkspacePane(
   }
 
   /** Opens the package preview; resolves once the dialog is closed, however
-   * it was closed, so a batch can wait for one confirmation at a time. */
-  function openAttachmentPackagePreview(pkg: CompanionAttachmentPackage): Promise<void> {
+   * it was closed, so a batch can wait for one confirmation at a time. The
+   * outcome tells the batch whether Cancel asked to stop the whole queue. */
+  function openAttachmentPackagePreview(
+    pkg: CompanionAttachmentPackage,
+  ): Promise<"closed" | "cancelled"> {
     const targetNode = lastPath && pkg.target.pathId === lastPath.id ? findNode(lastPath, pkg.target.nodeId) : null;
     let settled = false;
-    const finished = new Promise<void>((resolve) => {
-      const settle = (): void => { if (!settled) { settled = true; resolve(); } };
+    let outcome: "closed" | "cancelled" = "closed";
+    const finished = new Promise<"closed" | "cancelled">((resolve) => {
+      const settle = (): void => { if (!settled) { settled = true; resolve(outcome); } };
       let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
       const close = (): void => { const current = dialog; dialog = null; current?.dispose(); };
-    dialog = ctx.ui.openDialog({
-      title: `Import package — ${pkg.producer.label}`,
-      content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
-        const root = element(content.ownerDocument, "div", "lp-workspace-attachment-dialog");
-        root.append(element(content.ownerDocument, "p", "lp-muted", `${pkg.producer.label} · not verified`));
-        const problem = element(content.ownerDocument, "p", "lp-dialog-error");
-        problem.setAttribute("role", "alert");
-        const pathMismatch = !lastPath || pkg.target.pathId !== lastPath.id;
-        if (pathMismatch) problem.textContent = "Switch to the package's target path before importing.";
-        else if (!targetNode) problem.textContent = "The package target node was deleted; choose another destination or cancel.";
-        const destination = element(content.ownerDocument, "p", "lp-muted", `Destination: ${lastPath?.title ?? pkg.target.pathId} · ${targetNode?.title ?? pkg.target.nodeId}`);
-        root.append(destination);
-        nativeButton(root, "Select all", () => rows.forEach((row) => { row.input.checked = !row.duplicate; }), { size: "xs" });
-        nativeButton(root, "Select none", () => rows.forEach((row) => { row.input.checked = false; }), { size: "xs" });
-        const rows: { input: HTMLInputElement; duplicate: boolean }[] = [];
-        const seenMarkdown = new Set<string>();
-        for (const entry of pkg.entries) {
-          const duplicate = seenMarkdown.has(entry.markdown);
-          seenMarkdown.add(entry.markdown);
-          const label = element(content.ownerDocument, "label", "lp-workspace-attachment-row");
-          const input = element(content.ownerDocument, "input") as HTMLInputElement;
-          input.type = "checkbox";
-          input.checked = !duplicate;
-          input.disabled = duplicate;
-          const meta = [entry.source?.url, entry.attribution?.credit].filter(Boolean).join(" ");
-          label.append(input, element(content.ownerDocument, "span", undefined, `${entry.title} (${new TextEncoder().encode(entry.markdown).byteLength} bytes)${duplicate ? " — duplicate, skipped" : ""}`), element(content.ownerDocument, "small", "lp-muted", `${meta ? `${meta} ` : ""}${previewExcerpt(entry.markdown)}`));
-          root.append(label);
-          rows.push({ input, duplicate });
-        }
-        const warning = element(content.ownerDocument, "p", "lp-dialog-error");
-        const actions = element(content.ownerDocument, "span", "lp-button-host");
-        root.append(warning, problem, actions);
-        let completed = false;
-        nativeButton(actions, "Cancel", close, { variant: "ghost", size: "sm" });
-        content.append(root);
-        const confirm = ctx.ui.mountButton(actions, {
-          label: `Attach ${rows.filter((row) => row.input.checked).length} items`, variant: "default", size: "sm",
-          disabled: pathMismatch || !targetNode,
-          onClick: async () => {
-            // The same control turns into "Done" after the import: it must
-            // close the dialog, never run the attach loop a second time.
-            if (completed) { close(); return; }
-            const selected = pkg.entries.filter((_entry, index) => rows[index]!.input.checked);
-            if (selected.length === 0) { warning.textContent = "Select at least one entry."; return; }
-            confirm.update({ disabled: true, label: "Attaching…" });
-            let attached = 0; let already = 0; let linked = 0; const failed: string[] = [];
-            for (const entry of selected) {
+      dialog = ctx.ui.openDialog({
+        title: `Import package — ${pkg.producer.label}`,
+        content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
+          const root = element(content.ownerDocument, "div", "lp-workspace-attachment-dialog");
+          root.append(element(content.ownerDocument, "p", "lp-muted", `${pkg.producer.label} · not verified`));
+          const problem = element(content.ownerDocument, "p", "lp-dialog-error");
+          problem.setAttribute("role", "alert");
+          const pathMismatch = !lastPath || pkg.target.pathId !== lastPath.id;
+          if (pathMismatch) problem.textContent = "This package was made for another learning path.";
+          else if (!targetNode) problem.textContent = "The package target node was deleted; choose another destination or cancel.";
+          const destination = element(content.ownerDocument, "p", "lp-muted", `Destination: ${lastPath?.title ?? pkg.target.pathId} · ${targetNode?.title ?? pkg.target.nodeId}`);
+          root.append(destination);
+          if (pathMismatch) {
+            nativeButton(root, "Switch to the package's path", () => {
+              outcome = "cancelled";
+              requestPathHubTarget({ pathId: pkg.target.pathId, nodeId: pkg.target.nodeId });
+              close();
+            }, { size: "xs", title: "Open the package's path in the Path Hub, then import it from that path's Workspace ledger" });
+          }
+          const rows: { input: HTMLInputElement; duplicate: boolean }[] = [];
+          const seenMarkdown = new Set<string>();
+          for (const entry of pkg.entries) {
+            const duplicate = seenMarkdown.has(entry.markdown);
+            seenMarkdown.add(entry.markdown);
+            const label = element(content.ownerDocument, "label", "lp-workspace-attachment-row");
+            const input = element(content.ownerDocument, "input") as HTMLInputElement;
+            input.type = "checkbox";
+            input.checked = !duplicate;
+            input.disabled = duplicate;
+            const meta = [entry.source?.url, entry.attribution?.credit].filter(Boolean).join(" ");
+            label.append(input, element(content.ownerDocument, "span", undefined, `${entry.title} (${new TextEncoder().encode(entry.markdown).byteLength} bytes)${duplicate ? " — duplicate, skipped" : ""}`), element(content.ownerDocument, "small", "lp-muted", `${meta ? `${meta} ` : ""}${previewExcerpt(entry.markdown)}`));
+            root.append(label);
+            rows.push({ input, duplicate });
+          }
+          let completed = false;
+          const selectedCount = (): number => rows.filter((row) => row.input.checked).length;
+          function refreshCount(): void {
+            if (!completed) confirm.update({ label: `Attach ${selectedCount()} items` });
+          }
+          nativeButton(root, "Select all", () => { rows.forEach((row) => { row.input.checked = !row.duplicate; }); refreshCount(); }, { size: "xs" });
+          nativeButton(root, "Select none", () => { rows.forEach((row) => { row.input.checked = false; }); refreshCount(); }, { size: "xs" });
+          const warning = element(content.ownerDocument, "p", "lp-dialog-error");
+          const actions = element(content.ownerDocument, "span", "lp-button-host");
+          root.append(warning, problem, actions);
+          nativeButton(actions, "Cancel", () => { outcome = "cancelled"; close(); }, { variant: "ghost", size: "sm" });
+          content.append(root);
+          const confirm = ctx.ui.mountButton(actions, {
+            label: `Attach ${selectedCount()} items`, variant: "default", size: "sm",
+            disabled: pathMismatch || !targetNode,
+            onClick: async () => {
+              // The same control turns into "Done" after the import: it must
+              // close the dialog, never run the attach loop a second time.
+              if (completed) { close(); return; }
+              const selected = pkg.entries.filter((_entry, index) => rows[index]!.input.checked);
+              if (selected.length === 0) { warning.textContent = "Select at least one entry."; return; }
+              confirm.update({ disabled: true, label: "Attaching…" });
+              let attached = 0; let already = 0; let linked = 0; const failed: string[] = [];
+              for (const entry of selected) {
+                if (contentSignal.aborted || signal.aborted || disposed) return;
+                try {
+                  const result = await options.saveSource({ name: entry.title, title: entry.title, markdown: entry.markdown, caption: packageCaption(entry), links: [{ to: pkg.target.nodeId, rel: DOCUMENT_LINK_REL }] });
+                  if (result?.alreadyFiled) { already += 1; if (result.linkAdded) linked += 1; } else attached += 1;
+                } catch (error) { failed.push(`${entry.title}: ${describeError(error)}`); }
+              }
               if (contentSignal.aborted || signal.aborted || disposed) return;
-              try {
-                const result = await options.saveSource({ name: entry.title, title: entry.title, markdown: entry.markdown, caption: packageCaption(entry), links: [{ to: pkg.target.nodeId, rel: DOCUMENT_LINK_REL }] });
-                if (result?.alreadyFiled) { already += 1; if (result.linkAdded) linked += 1; } else attached += 1;
-              } catch (error) { failed.push(`${entry.title}: ${describeError(error)}`); }
-            }
-            if (contentSignal.aborted || signal.aborted || disposed) return;
-            if (failed.length > 0) warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}; failed ${failed.length}: ${failed.join("; ")}`;
-            else warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}.`;
-            completed = true;
-            for (const row of rows) row.input.disabled = true;
-            confirm.update({ disabled: false, label: "Done" });
-          },
-        }, { signal: contentSignal });
-        dialogHandles.push(confirm);
-        rows.forEach((row) => row.input.addEventListener("change", () => { if (!completed) confirm.update({ label: `Attach ${rows.filter((candidate) => candidate.input.checked).length} items` }); }, { signal: contentSignal }));
-        return () => {
-          confirm.dispose();
-          dialogHandles = dialogHandles.filter((handle) => handle !== confirm);
-          root.remove();
-          settle();
-        };
-      },
-    }, { signal });
-    dialogHandles.push(dialog);
+              if (failed.length > 0) warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}; failed ${failed.length}: ${failed.join("; ")}`;
+              else warning.textContent = `Attached ${attached}; already filed ${already}${linked ? ` (+${linked} link${linked === 1 ? "" : "s"} added)` : ""}.`;
+              completed = true;
+              for (const row of rows) row.input.disabled = true;
+              confirm.update({ disabled: false, label: "Done" });
+            },
+          }, { signal: contentSignal });
+          dialogHandles.push(confirm);
+          rows.forEach((row) => row.input.addEventListener("change", refreshCount, { signal: contentSignal }));
+          return () => {
+            confirm.dispose();
+            dialogHandles = dialogHandles.filter((handle) => handle !== confirm);
+            root.remove();
+            settle();
+          };
+        },
+      }, { signal });
+      dialogHandles.push(dialog);
     });
     return finished;
   }
 
   /** Import every chosen package in order, awaiting each preview's close
    * before opening the next; one bad file reports its name and never blocks
-   * the rest of the batch. */
+   * the rest of the batch, while Cancel stops the whole queue. */
   async function importAttachmentPackages(files: readonly File[]): Promise<void> {
     for (const file of files) {
       if (disposed || signal.aborted) return;
@@ -752,7 +768,8 @@ export function createWorkspacePane(
         const text = await file.text();
         const pkg = parseCompanionAttachmentPackage(JSON.parse(text), file.size);
         if (disposed || signal.aborted) return;
-        await openAttachmentPackagePreview(pkg);
+        const outcome = await openAttachmentPackagePreview(pkg);
+        if (outcome === "cancelled") return;
       } catch (error) {
         showPackageError(`${file.name}: could not import package: ${describeError(error)}`);
       }
@@ -969,6 +986,67 @@ export function createWorkspacePane(
     return parts.join(" · ");
   }
 
+  /** Removing an item is irreversible (its content file goes with it), so the
+   * trashcan asks first and names the consequence. */
+  function openDeleteItemDialog(item: WorkspaceItem): void {
+    if (signal.aborted || disposed) return;
+    let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
+    const close = (): void => {
+      const current = dialog;
+      dialog = null;
+      current?.dispose();
+    };
+    dialog = ctx.ui.openDialog(
+      {
+        title: `Delete “${item.title}”?`,
+        content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
+          const dialogDocument = content.ownerDocument;
+          content.append(
+            element(
+              dialogDocument,
+              "p",
+              "lp-dialog-text",
+              item.kind === "source"
+                ? "This permanently removes the item and its links from this workspace. The source itself stays in your source library. This cannot be undone."
+                : "This permanently deletes the item and its content file from this workspace. This cannot be undone.",
+            ),
+          );
+          const actions = element(dialogDocument, "div", "lp-dialog-actions");
+          content.append(actions);
+          const keepHost = element(dialogDocument, "span", "lp-button-host");
+          const deleteHost = element(dialogDocument, "span", "lp-button-host");
+          actions.append(keepHost, deleteHost);
+          const keep = ctx.ui.mountButton(
+            keepHost,
+            { label: "Keep item", variant: "outline", size: "sm", onClick: close },
+            { signal: contentSignal },
+          );
+          const remove = ctx.ui.mountButton(
+            deleteHost,
+            {
+              label: "Delete item",
+              variant: "destructive",
+              size: "sm",
+              onClick: () => {
+                close();
+                void options.deleteItem(item.id);
+              },
+            },
+            { signal: contentSignal },
+          );
+          dialogHandles.push(keep, remove);
+          return () => {
+            keep.dispose();
+            remove.dispose();
+            dialogHandles = dialogHandles.filter((handle) => handle !== keep && handle !== remove);
+          };
+        },
+      },
+      { signal },
+    );
+    dialogHandles.push(dialog);
+  }
+
   function rowActions(item: WorkspaceItem, path: LearningPath): HTMLElement {
     const actions = element(document, "span", "lp-workspace-row-actions");
     // Row actions are icon-only (the label stays the accessible name, the
@@ -995,9 +1073,12 @@ export function createWorkspacePane(
       title: "Link to a node",
       icon: LINK_ICON_PATHS,
     });
-    nativeButton(actions, "Delete", () => {
-      void options.deleteItem(item.id);
-    }, { variant: "ghost", size: "sm", title: `Delete ${item.title}`, icon: TRASH_ICON_PATHS });
+    nativeButton(actions, "Delete", () => openDeleteItemDialog(item), {
+      variant: "ghost",
+      size: "sm",
+      title: `Delete ${item.title}`,
+      icon: TRASH_ICON_PATHS,
+    });
     return actions;
   }
 

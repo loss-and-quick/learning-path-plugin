@@ -153,6 +153,8 @@ test("path deletion asks for confirmation and never touches native chats", async
     assert.match(dialog.props.title, /Delete the learning path/);
     const content = dialog.contentContainer!;
     assert.match(content.textContent ?? "", /deletes the plugin's path record/);
+    assert.match(content.textContent ?? "", /workspace and everything filed in it \(notes, source entries, session artifacts\)/);
+    assert.match(content.textContent ?? "", /cannot be undone/);
     assert.match(content.textContent ?? "", /Native LearnHarness chats and Knowledge Graph records are never deleted/);
     assert.match(content.textContent ?? "", /6 node\(s\)/);
 

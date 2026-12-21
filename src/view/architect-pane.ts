@@ -31,6 +31,37 @@ import type {
 } from "learnharness-plugin-api";
 import { buildNodePicker, UPLOAD_ACCEPT_TYPES } from "./workspace-pane.ts";
 
+/** Review decisions outlive one pane mount: the Path Hub remounts when the
+ * learner leaves and returns to it, and an approved or dismissed proposal
+ * must not come back as if it were new. Keyed by conversation and tool call,
+ * bounded like the backend's own approval log. */
+const REVIEW_MEMORY_LIMIT = 200;
+const reviewedProposals = new Map<string, "approved" | "dismissed">();
+
+function reviewKey(conversationId: string, toolCallId: string): string {
+  return `${conversationId}\u0000${toolCallId}`;
+}
+
+function recallReview(conversationId: string, toolCallId: string): "approved" | "dismissed" | null {
+  return reviewedProposals.get(reviewKey(conversationId, toolCallId)) ?? null;
+}
+
+function rememberReview(conversationId: string, toolCallId: string, state: "approved" | "dismissed"): void {
+  const key = reviewKey(conversationId, toolCallId);
+  reviewedProposals.delete(key);
+  reviewedProposals.set(key, state);
+  while (reviewedProposals.size > REVIEW_MEMORY_LIMIT) {
+    const oldest = reviewedProposals.keys().next().value;
+    if (oldest === undefined) break;
+    reviewedProposals.delete(oldest);
+  }
+}
+
+/** Test/lifecycle reset; the production view never clears review memory. */
+export function clearArchitectReviewMemory(): void {
+  reviewedProposals.clear();
+}
+
 export interface ArchitectDraft {
   text: string;
   sources: readonly AttachedSource[];
@@ -595,7 +626,7 @@ export function createArchitectPane(
       return;
     }
     const review = reviewableChatPath(conversation);
-    if (!review || review.toolCallId === approvedToolCall) return;
+    if (!review || review.toolCallId === approvedToolCall || recallReview(conversation.id, review.toolCallId) === "approved") return;
     const id = conversation.id;
     const { path } = review.proposal;
     reviewSection.hidden = false;
@@ -630,6 +661,7 @@ export function createArchitectPane(
         try {
           await ctx.call<{ path: LearningPath }>("architect.approveChatPath", { id, toolCallId: review.toolCallId });
           approvedToolCall = review.toolCallId;
+          rememberReview(id, review.toolCallId, "approved");
           error = null;
         } catch (problem) {
           error = `Could not save the proposed path: ${errorMessage(problem)}`;
@@ -656,10 +688,12 @@ export function createArchitectPane(
     if (!conversation || conversation.status !== "idle" || busy()) return;
     const review = reviewableWorkspaceProposal(conversation);
     if (!review || review.toolCallId === dismissedWorkspaceToolCall) return;
+    const remembered = recallReview(conversation.id, review.toolCallId);
+    if (remembered === "dismissed") return;
     const id = conversation.id;
     const { proposal } = review;
     const outcome = workspaceReviewOutcome?.toolCallId === review.toolCallId ? workspaceReviewOutcome : null;
-    const approved = review.toolCallId === approvedWorkspaceToolCall;
+    const approved = review.toolCallId === approvedWorkspaceToolCall || remembered === "approved";
     const nodeTitles = new Map(
       (options.pathFor?.(proposal.pathId)?.modules ?? []).flatMap((module) =>
         module.nodes.map((node) => [node.id, node.title] as const),
@@ -688,12 +722,23 @@ export function createArchitectPane(
             (links.length === 0 ? "not linked to a node" : `grounds ${links.join(", ")}`),
         ),
       );
+      // The actual content, not just its size: a collapsible read-only preview.
+      const preview = element(document, "details", "lp-workspace-proposal-preview");
+      preview.append(element(document, "summary", "lp-muted", "Preview content"));
+      const previewHost = element(document, "div", "lp-chat-markdown");
+      preview.append(previewHost);
+      workspaceReviewHandles.push(ctx.ui.mountMarkdown(previewHost, { text: item.markdown }, { signal }));
+      entry.append(preview);
       list.append(entry);
     }
     workspaceReviewSection.append(list);
     if (outcome) {
       workspaceReviewSection.append(
         element(document, "p", outcome.state === "error" ? "lp-dialog-error" : "lp-muted", outcome.text),
+      );
+    } else if (remembered === "approved") {
+      workspaceReviewSection.append(
+        element(document, "p", "lp-muted", "This proposal was already approved and filed in the workspace."),
       );
     }
     if (approved || outcome?.state === "success") return;
@@ -727,6 +772,7 @@ export function createArchitectPane(
           const alreadyFiled = typeof result?.alreadyFiled === "number" ? result.alreadyFiled : 0;
           const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
           approvedWorkspaceToolCall = review.toolCallId;
+          rememberReview(id, review.toolCallId, "approved");
           const parts: string[] = [];
           if (filed > 0) parts.push(`Filed ${filed} item(s) in the workspace.`);
           if (linked > 0) parts.push(`Linked ${linked} existing item(s).`);
@@ -745,11 +791,25 @@ export function createArchitectPane(
           };
           error = null;
         } catch (problem) {
-          workspaceReviewOutcome = {
-            toolCallId: review.toolCallId,
-            text: `Could not file the proposed items: ${errorMessage(problem)}`,
-            state: "error",
-          };
+          const message = errorMessage(problem);
+          if (/already approved/i.test(message)) {
+            // The backend is the authority: a remount may have lost the local
+            // note that this exact tool call was approved already.
+            approvedWorkspaceToolCall = review.toolCallId;
+            rememberReview(id, review.toolCallId, "approved");
+            workspaceReviewOutcome = {
+              toolCallId: review.toolCallId,
+              text: "This proposal was already approved; nothing was filed again.",
+              state: "success",
+            };
+            error = null;
+          } else {
+            workspaceReviewOutcome = {
+              toolCallId: review.toolCallId,
+              text: `Could not file the proposed items: ${message}`,
+              state: "error",
+            };
+          }
         } finally {
           approvingWorkspace = false;
           if (!signal.aborted && !disposed) {
@@ -767,6 +827,7 @@ export function createArchitectPane(
       onClick: () => {
         if (disposed || signal.aborted || approvingWorkspace) return;
         dismissedWorkspaceToolCall = review.toolCallId;
+        rememberReview(id, review.toolCallId, "dismissed");
         renderWorkspaceProposalReview();
       },
     }, { signal }));

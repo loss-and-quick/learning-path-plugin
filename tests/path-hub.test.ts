@@ -99,6 +99,9 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
 function setViewport(view: Window, width: number, height: number): void {
   Object.defineProperty(view, "innerWidth", { configurable: true, value: width });
   Object.defineProperty(view, "innerHeight", { configurable: true, value: height });
+  const documentElement = view.document.createElement("html");
+  Object.defineProperty(documentElement, "clientWidth", { configurable: true, value: width });
+  Object.defineProperty(view.document, "documentElement", { configurable: true, value: documentElement });
 }
 
 function fireWindow(view: Window, type: string): void {

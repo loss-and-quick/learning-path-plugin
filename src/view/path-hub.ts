@@ -674,19 +674,24 @@ export function mountPathHub(
    * chrome wherever the scroll has moved ours away, and never above the
    * breathing margin. */
   function pinnedTopUnderHeaders(): number {
+    const banner = hubError.hidden ? 0 : hubError.getBoundingClientRect().height;
     return Math.max(
       INSPECTOR_MARGIN,
-      header.getBoundingClientRect().bottom + INSPECTOR_MARGIN,
+      header.getBoundingClientRect().bottom + banner + INSPECTOR_MARGIN,
       hostStuckChromeBottom() + INSPECTOR_MARGIN,
       scrollViewportTop() + INSPECTOR_MARGIN,
     );
   }
 
-  /** The viewport width as a browser measures it; a layout-less host (or one
-   * that has not attached the view yet) falls back to the hub's own edge. */
+  /** The content width the CSS media queries resolve against (scrollbar
+   * excluded, unlike innerWidth); a layout-less host or one that has not
+   * attached the view yet falls back to the hub's own edge. */
   function measuredViewportWidth(view: Window, hubRect: DOMRect): number {
-    const width = view.innerWidth;
+    const documentElement = (view as { document?: { documentElement?: HTMLElement } }).document?.documentElement;
+    const width = documentElement?.clientWidth;
     if (typeof width === "number" && width > 0) return width;
+    const inner = view.innerWidth;
+    if (typeof inner === "number" && inner > 0) return inner;
     return hubRect.right;
   }
 

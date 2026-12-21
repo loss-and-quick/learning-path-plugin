@@ -691,7 +691,7 @@ export function createWorkspacePane(
             nativeButton(root, "Switch to the package's path", () => {
               requestPathHubTarget({ pathId: pkg.target.pathId, nodeId: pkg.target.nodeId });
               close();
-            }, { size: "xs", title: "Open the package's path in the Path Hub, then import it from that path's Workspace ledger" });
+            }, { size: "xs", title: "Open the package's path in the Path Hub, then import it from that path's Workspace files" });
           }
           const rows: { input: HTMLInputElement; duplicate: boolean }[] = [];
           const seenMarkdown = new Set<string>();

@@ -287,10 +287,11 @@ test("workspaceProposalRevision follows structure and anchors, not learner state
     { id: "pivot-new", status: "pending", proposalType: "skill", title: "Drill", rationale: "Rationale", createdAt: AT },
   ];
   learned.modules[0].nodes[0].artifactNote = "Learner note";
+  learned.modules[0].nodes[1]!.artifactConfig!.type = "micro_code";
   assert.equal(
     workspaceProposalRevision(learned),
     baseline,
-    "progress, errors, child-session links, pivots, notes and filing do not stale a proposal",
+    "progress, artifact choice, errors, child-session links, pivots, notes and filing do not stale a proposal",
   );
 
   assert.notEqual(workspaceProposalRevision({ ...path, title: "Renamed" }), baseline, "path identity is revisioned");
@@ -303,6 +304,45 @@ test("workspaceProposalRevision follows structure and anchors, not learner state
   const restructured = rawPath();
   restructured.modules[1].nodes.pop();
   assert.notEqual(workspaceProposalRevision(restructured), baseline, "node structure is revisioned");
+});
+
+test("artifact choice changes after staging do not stale a workspace proposal", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-artifact-choice");
+  await h.call("paths.updateNode", {
+    pathId: "path-linear-algebra",
+    nodeId: "n-concept",
+    artifactType: "micro_code",
+  });
+  const result = await h.call<{ filed: number }>("workspace.approveProposal", {
+    id: chatId,
+    toolCallId: "proposal-artifact-choice",
+  });
+  assert.equal(result.filed, 1);
+});
+
+test("a pre-structural-revision pending proposal remains reviewable before its saved path changes", async (t) => {
+  const h = createHost();
+  t.after(() => h.close());
+  const chatId = await conversationWithPath(h);
+  await stage(h, chatId, "proposal-legacy-shape");
+  const persisted = h.records.get(chatId)!;
+  const toolResult = persisted.messages.findLast((message: (typeof persisted.messages)[number]) => message.role === "toolResult" && message.toolCallId === "proposal-legacy-shape");
+  assert.ok(toolResult && toolResult.role === "toolResult");
+  const details = toolResult.details as { pathId: string; pathTitle: string; pathRevision: string; items: readonly Record<string, string>[] };
+  toolResult.details = {
+    pathId: details.pathId,
+    pathTitle: details.pathTitle,
+    pathUpdatedAt: openLearningPathStore(h.dataDirectory).path(details.pathId)!.updatedAt,
+    items: details.items.map((item) => ({ ...item })),
+  };
+  const result = await h.call<{ filed: number }>("workspace.approveProposal", {
+    id: chatId,
+    toolCallId: "proposal-legacy-shape",
+  });
+  assert.equal(result.filed, 1);
 });
 
 test("workspace.approveProposal files a proposal after learner-state writes", async (t) => {

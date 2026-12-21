@@ -1275,7 +1275,10 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
         "This workspace proposal's learning path is no longer owned by the Architect conversation. Ask the Architect for a new proposal.",
       );
     }
-    if (workspaceProposalRevision(path) !== proposal.pathRevision) {
+    const proposalIsStale = proposal.pathRevision !== undefined
+      ? workspaceProposalRevision(path) !== proposal.pathRevision
+      : path.updatedAt !== proposal.pathUpdatedAt;
+    if (proposalIsStale) {
       throw new Error(
         "This workspace proposal is out of date: the learning path changed after it was proposed. Ask the Architect for a new proposal.",
       );

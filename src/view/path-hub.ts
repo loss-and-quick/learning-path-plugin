@@ -259,7 +259,7 @@ export function mountPathHub(
   detailsTab.textContent = "Node details";
   const workspaceTab = tabButton(false, () => selectInspectorTab("workspace"));
   // renderInspector carries the honest item count in the tab's own label.
-  workspaceTab.textContent = "Workspace ledger";
+  workspaceTab.textContent = "Workspace files";
   inspectorTabs.append(detailsTab, workspaceTab);
   const inspectorBarActions = element(document, "span", "lp-inspector-bar-actions");
   const inspectorExpandHost = element(document, "span", "lp-button-host");
@@ -279,6 +279,8 @@ export function mountPathHub(
   let path: LearningPath | null = null;
   /** The selected path's workspace manifest, or null before the first item. */
   let workspace: WorkspaceManifest | null = null;
+  /** A failed read is distinct from a successfully empty workspace. */
+  let workspaceError: string | null = null;
   /** Selection, inspector and Architect target: one reducer owns them all. */
   let state: HubState = initialHubState();
   /** Window shape the learner controls: Expand stretches the window across
@@ -345,6 +347,13 @@ export function mountPathHub(
   let companionAttachmentImportEnabled = false;
   const workspacePane = createWorkspacePane(ctx, workspaceBody, signal, {
     companionAttachmentImportEnabled: false,
+    retryWorkspace() {
+      if (signal.aborted || disposed || !path) return;
+      const token = loadToken;
+      void refreshWorkspace(token, path.id).then(() => {
+        if (live(token)) renderInspector();
+      });
+    },
     saveNote(input) {
       return saveWorkspaceNote(input);
     },
@@ -696,6 +705,17 @@ export function mountPathHub(
     return Math.min(pinned, maxTop);
   }
 
+  function inspectorHorizontalBounds(hubRect: DOMRect, width: number): { min: number; max: number } {
+    const view = document.defaultView;
+    const availableWidth = Math.max(Math.min(hubRect.width, view ? measuredViewportWidth(view, hubRect) : hubRect.width), 0);
+    const left = Math.max(0, hubRect.left);
+    const max = Math.max(left, Math.min(view ? measuredViewportWidth(view, hubRect) : hubRect.right, hubRect.right) - width);
+    if (!architectContainer.hidden && availableWidth > width + 12) {
+      return { min: left, max: Math.max(left, Math.min(left + availableWidth / 2 - width, max)) };
+    }
+    return { min: left, max };
+  }
+
   /** Default horizontal anchor: over the roadmap, never over the Architect
    * conversation while it is open; the right half only when it is hidden. */
   function inspectorDefaultLeft(hubRect: DOMRect, width: number): number {
@@ -845,10 +865,9 @@ export function mountPathHub(
       const viewportWidth = view ? measuredViewportWidth(view, hubRect) : hubRect.right;
       const width = inspectorContainer.getBoundingClientRect().width || inspectorContainer.offsetWidth || 0;
       const defaultLeft = inspectorDefaultLeft(hubRect, width);
-      const minLeft = Math.max(0, hubRect.left);
-      const maxLeft = Math.max(minLeft, Math.min(viewportWidth, hubRect.right) - width);
+      const bounds = inspectorHorizontalBounds(hubRect, width);
       const requestedLeft = defaultLeft + startOffset.x + (move.clientX - startX);
-      const left = Math.max(Math.min(requestedLeft, maxLeft), minLeft);
+      const left = Math.max(Math.min(requestedLeft, bounds.max), bounds.min);
       inspectorOffset = {
         x: left - defaultLeft,
         y: Math.max(Math.min(startOffset.y + (move.clientY - startY), maxY), minY),
@@ -953,7 +972,7 @@ export function mountPathHub(
     // unread or new state anywhere), and exactly one content div shows.
     const itemCount = workspace?.items.length ?? 0;
     workspaceTab.textContent =
-      itemCount === 0 ? "Workspace ledger" : `Workspace ledger (${itemCount} item${itemCount === 1 ? "" : "s"})`;
+      itemCount === 0 ? "Workspace files" : `Workspace files (${itemCount} item${itemCount === 1 ? "" : "s"})`;
     const showWorkspace = inspectorTabOf(state) === "workspace";
     detailsTab.setAttribute("aria-pressed", showWorkspace ? "false" : "true");
     workspaceTab.setAttribute("aria-pressed", showWorkspace ? "true" : "false");
@@ -962,14 +981,18 @@ export function mountPathHub(
     inspector.render(path, node);
     // The ledger renders with the window open regardless of the active tab:
     // switching tabs is instant, with no refetch on the way in.
-    workspacePane.render(path, node, workspace);
+    workspacePane.render(path, node, workspace, workspaceError);
   }
 
   /** Tab switch: the ledger keeps its place across refreshes and node
-   * switches; only a closed window or a new path resets to the details. */
+   * switches; returning from a workspace-only window selects the path's first
+   * node instead of an empty details panel. */
   function selectInspectorTab(next: "details" | "workspace"): void {
     if (disposed || signal.aborted) return;
-    reduce({ type: "inspectorTabSelected", tab: next, nodeId: currentNodeId() });
+    const nodeId = next === "details" && state.inspector.kind === "workspace"
+      ? firstNodeId()
+      : currentNodeId();
+    reduce({ type: "inspectorTabSelected", tab: next, nodeId });
     renderInspector();
   }
 
@@ -1048,9 +1071,13 @@ export function mountPathHub(
       });
       if (!live(token)) return;
       workspace = result.workspace;
-    } catch {
-      // A missing workspace read must not take the hub down.
-      if (live(token)) workspace = null;
+      workspaceError = null;
+    } catch (problem) {
+      // Preserve the difference between an empty ledger and a failed read.
+      if (live(token)) {
+        workspace = null;
+        workspaceError = problem instanceof Error ? problem.message : String(problem);
+      }
     }
   }
 
@@ -1136,6 +1163,7 @@ export function mountPathHub(
       } else {
         chatStatuses.clear();
         workspace = null;
+        workspaceError = null;
       }
       reconcileSelection();
       showError(null);

@@ -48,7 +48,6 @@ export function workspaceProposalRevision(path: LearningPath): string {
         sourceAnchor: node.sourceAnchor,
         lightPreReading: node.lightPreReading ?? null,
         interleavesNodeIds: node.interleavesNodeIds,
-        artifactConfig: node.artifactConfig ?? null,
       })),
     })),
   };

@@ -106,6 +106,8 @@ export function isConvertibleFile(file: { name: string; type?: string }): boolea
 }
 
 export interface WorkspacePaneOptions {
+  /** Retry an authoritative workspace read after it failed. */
+  retryWorkspace?(): void;
   /** Persist a new note through the plugin backend (workspace.saveNote). */
   saveNote(input: AddNoteInput): void | Promise<void>;
   /** Store a converted document in the global source library and file it as a
@@ -129,7 +131,7 @@ export interface WorkspacePaneOptions {
 }
 
 export interface WorkspacePane {
-  render(path: LearningPath | null, node: PathNode | null, workspace: WorkspaceManifest | null): void;
+  render(path: LearningPath | null, node: PathNode | null, workspace: WorkspaceManifest | null, error?: string | null): void;
   setCompanionAttachmentImportEnabled(enabled: boolean): void;
   dispose(): void;
 }
@@ -663,10 +665,16 @@ export function createWorkspacePane(
     const targetNode = lastPath && pkg.target.pathId === lastPath.id ? findNode(lastPath, pkg.target.nodeId) : null;
     let settled = false;
     let outcome: "closed" | "cancelled" = "closed";
+    let completed = false;
     const finished = new Promise<"closed" | "cancelled">((resolve) => {
       const settle = (): void => { if (!settled) { settled = true; resolve(outcome); } };
       let dialog: PluginWidgetHandle<PluginDialogProps> | null = null;
-      const close = (): void => { const current = dialog; dialog = null; current?.dispose(); };
+      const close = (): void => {
+        if (!completed) outcome = "cancelled";
+        const current = dialog;
+        dialog = null;
+        current?.dispose();
+      };
       dialog = ctx.ui.openDialog({
         title: `Import package — ${pkg.producer.label}`,
         content: (content: HTMLElement, contentSignal: AbortSignal): (() => void) | undefined => {
@@ -681,7 +689,6 @@ export function createWorkspacePane(
           root.append(destination);
           if (pathMismatch) {
             nativeButton(root, "Switch to the package's path", () => {
-              outcome = "cancelled";
               requestPathHubTarget({ pathId: pkg.target.pathId, nodeId: pkg.target.nodeId });
               close();
             }, { size: "xs", title: "Open the package's path in the Path Hub, then import it from that path's Workspace ledger" });
@@ -701,10 +708,10 @@ export function createWorkspacePane(
             root.append(label);
             rows.push({ input, duplicate });
           }
-          let completed = false;
+          let attaching = false;
           const selectedCount = (): number => rows.filter((row) => row.input.checked).length;
           function refreshCount(): void {
-            if (!completed) confirm.update({ label: `Attach ${selectedCount()} items` });
+            if (!completed && !attaching) confirm.update({ label: `Attach ${selectedCount()} items` });
           }
           nativeButton(root, "Select all", () => { rows.forEach((row) => { row.input.checked = !row.duplicate; }); refreshCount(); }, { size: "xs" });
           nativeButton(root, "Select none", () => { rows.forEach((row) => { row.input.checked = false; }); refreshCount(); }, { size: "xs" });
@@ -722,6 +729,7 @@ export function createWorkspacePane(
               if (completed) { close(); return; }
               const selected = pkg.entries.filter((_entry, index) => rows[index]!.input.checked);
               if (selected.length === 0) { warning.textContent = "Select at least one entry."; return; }
+              attaching = true;
               confirm.update({ disabled: true, label: "Attaching…" });
               let attached = 0; let already = 0; let linked = 0; const failed: string[] = [];
               for (const entry of selected) {
@@ -745,6 +753,7 @@ export function createWorkspacePane(
             confirm.dispose();
             dialogHandles = dialogHandles.filter((handle) => handle !== confirm);
             root.remove();
+            if (!completed) outcome = "cancelled";
             settle();
           };
         },
@@ -1090,6 +1099,7 @@ export function createWorkspacePane(
     path: LearningPath | null,
     node: PathNode | null,
     workspace: WorkspaceManifest | null,
+    workspaceError: string | null,
   ): void {
     if (disposed || signal.aborted) return;
     clear();
@@ -1097,6 +1107,17 @@ export function createWorkspacePane(
     lastNode = node;
     lastWorkspace = workspace;
     if (!path) return;
+    if (workspaceError !== null) {
+      container.append(
+        element(document, "p", "lp-dialog-error", `Could not load workspace files: ${workspaceError}`),
+      );
+      nativeButton(container, "Retry", () => options.retryWorkspace?.(), {
+        variant: "outline",
+        size: "sm",
+        title: "Try loading this workspace again",
+      });
+      return;
+    }
 
     const items = [...(workspace?.items ?? [])].sort((a, b) =>
       a.addedAt.localeCompare(b.addedAt),
@@ -1157,7 +1178,7 @@ export function createWorkspacePane(
     const tree = ctx.ui.mountTree(
       list,
       {
-        label: "Workspace ledger",
+        label: "Workspace files",
         header: "Title",
         rows: items.map((item) => treeRow(item, path, node)),
         columns: [
@@ -1173,9 +1194,9 @@ export function createWorkspacePane(
   }
 
   return {
-    render(path, node, workspace) {
+    render(path, node, workspace, error = null) {
       if (disposed || signal.aborted) return;
-      renderState(path, node, workspace);
+      renderState(path, node, workspace, error);
     },
     setCompanionAttachmentImportEnabled(enabled) {
       companionAttachmentImportEnabled = enabled;

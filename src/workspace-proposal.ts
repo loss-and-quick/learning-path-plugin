@@ -31,7 +31,10 @@ export interface WorkspaceProposalItem {
 export interface WorkspaceProposal {
   readonly pathId: string;
   readonly pathTitle: string;
-  readonly pathRevision: string;
+  /** Current proposals pin to structure; optional only for pre-upgrade pending
+   * proposals, which retain the previous updatedAt freshness contract. */
+  readonly pathRevision?: string;
+  readonly pathUpdatedAt?: string;
   readonly items: readonly WorkspaceProposalItem[];
 }
 
@@ -46,7 +49,7 @@ function isProposal(value: unknown): value is WorkspaceProposal {
   return (
     typeof record.pathId === "string" &&
     typeof record.pathTitle === "string" &&
-    typeof record.pathRevision === "string" &&
+    (typeof record.pathRevision === "string" || typeof record.pathUpdatedAt === "string") &&
     Array.isArray(record.items) &&
     record.items.length > 0 &&
     record.items.every((item) => {

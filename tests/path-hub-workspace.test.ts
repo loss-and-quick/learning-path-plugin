@@ -158,10 +158,10 @@ async function expandRow(fixture: ViewFixture, index: number): Promise<void> {
   await fixture.flush();
 }
 
-/** Switch the floating window to its Workspace ledger tab. The ledger is a
+/** Switch the floating window to its Workspace files tab. The ledger is a
  * view of the window the learner already has open, one tab click away. */
 async function openLedgerTab(fixture: ViewFixture): Promise<void> {
-  const tab = inspectorTab(fixture.root, /^Workspace ledger/);
+  const tab = inspectorTab(fixture.root, /^Workspace files/);
   tab.click();
   await fixture.flush();
   const body = workspaceBody(fixture.root);
@@ -226,7 +226,7 @@ test("the window carries a details tab and a workspace tab; switching and closin
     const detailsTab = inspectorTab(fixture.root, /^Node details/);
     assert.equal(detailsTab.getAttribute("aria-pressed"), "true", "details is the default tab");
     assert.equal(workspaceBody(fixture.root).hidden, true, "the ledger starts hidden");
-    assert.match(inspectorTab(fixture.root, /^Workspace ledger/).textContent ?? "", /1 item/);
+    assert.match(inspectorTab(fixture.root, /^Workspace files/).textContent ?? "", /1 item/);
 
     await openLedgerTab(fixture);
     assert.equal(
@@ -316,7 +316,7 @@ test("the tree lists items newest last with honest counts and no unread or new s
     assert.match(filedTextOf(rows[1]!), /unlinked/);
     assert.match(workspaceBody(fixture.root).textContent ?? "", /2 items/);
     assert.match(
-      inspectorTab(fixture.root, /^Workspace ledger/).textContent ?? "",
+      inspectorTab(fixture.root, /^Workspace files/).textContent ?? "",
       /2 items/,
       "the tab's label counts honestly too",
     );
@@ -1022,11 +1022,17 @@ test("several packages import one preview at a time", async () => {
 
     const latestTitle = () => String(fixture.all("openDialog").at(-1)?.props.title ?? "");
     assert.equal(latestTitle(), "Import package — First", "the first package previews alone");
-    // Closing the preview (not Cancel) moves on to the next package.
-    fixture.all("openDialog").at(-1)!.handle.dispose();
+    // Successful Done closes one preview and advances to the next package.
+    const attach = fixture.all("mountButton").findLast((item) => item.props.label === "Attach 1 items");
+    assert.ok(attach, "the first package has an approval button");
+    await attach.props.onClick();
+    await fixture.flush();
+    const done = fixture.all("mountButton").findLast((item) => item.props.label === "Done");
+    assert.ok(done, "successful filing offers Done");
+    await done.props.onClick();
     await fixture.flush();
     await fixture.flush();
-    assert.equal(latestTitle(), "Import package — Second", "the next package previews after the first closes");
+    assert.equal(latestTitle(), "Import package — Second", "the next package previews after Done");
   } finally {
     fixture.restore();
   }
@@ -1177,6 +1183,55 @@ test("companion import truncates captions, skips capacity for filed sources, and
     finishFirst();
     await attaching;
     assert.equal(saveCalls.length, 1, "cancel stops subsequent package writes");
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a failed workspace read shows an error and Retry, not an empty ledger", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({ paths: [path] });
+  const call = fixture.context.call;
+  let reads = 0;
+  fixture.context.call = (<T>(name: string, input?: unknown): Promise<T> => {
+    if (name === "workspace.resync" && reads++ === 0) return Promise.reject(new Error("Workspace unavailable"));
+    return call<T>(name, input);
+  }) as typeof fixture.context.call;
+  try {
+    await mounted(fixture);
+    await fixture.flush();
+    await fixture.flush();
+    const files = button(fixture, "Notes & files").at(-1)!;
+    await files.props.onClick();
+    await fixture.flush();
+    assert.match(fixture.root.textContent ?? "", /Could not load workspace files: Workspace unavailable/);
+    assert.doesNotMatch(fixture.root.textContent ?? "", /No workspace items yet/);
+    const retry = nativeButtonIn(workspaceBody(fixture.root), "Retry");
+    retry.click();
+    await fixture.flush();
+    assert.match(fixture.root.textContent ?? "", /No workspace items yet/);
+    assert.doesNotMatch(fixture.root.textContent ?? "", /Workspace unavailable/);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("returning to Node details from a workspace-only window selects the path's first node", async () => {
+  const path = makePath();
+  const fixture = createViewFixture({ paths: [path] });
+  try {
+    await mounted(fixture);
+    await fixture.flush();
+    await fixture.flush();
+    const details = fixture.root.querySelector<HTMLButtonElement>('.lp-tab[aria-pressed="false"]');
+    assert.ok(details, "the Node details tab is available from the workspace-only window");
+    details.click();
+    await fixture.flush();
+    assert.equal(
+      fixture.root.querySelector<HTMLElement>(".lp-inspector-title-row h2")?.textContent,
+      path.modules[0]!.nodes[0]!.title,
+      "Node details opens a real node rather than the empty state",
+    );
   } finally {
     fixture.restore();
   }
